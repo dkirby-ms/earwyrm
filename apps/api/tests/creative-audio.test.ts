@@ -6,7 +6,7 @@ import { FRAMES, SAMPLE_RATE, Seed, compose, instrument_palette, jingle_duration
 import { render_backing } from "../src/backing.js";
 import { CompositionRequest, PreviewCompositionRequest, arrange, arrange_preview, preview_duration } from "../src/melody.js";
 import { KNOWN_TUNES, SimilarityError, screen, select_screened, similarity } from "../src/similarity.js";
-import { ArrangementScore, compile_score, score_lyric_timing } from "../src/score_dsl.js";
+import { ArrangementScore, compile_score, fit_score_to_lyrics, score_lyric_timing } from "../src/score_dsl.js";
 import { JobConflict, MelodyService } from "../src/melody_service.js";
 import { align, decode_pcm, place_spoken, speech_settings, validate_utterance, type Utterance } from "../src/speech.js";
 import { JingleTools } from "../src/jingle_tools.js";
@@ -267,6 +267,34 @@ describe("creative score contracts", () => {
 });
 
 describe("arrangement score DSL", () => {
+  it.each([100, 120, 140])("extends an undersized score at %i BPM without dropping syllables or changing music", tempo_bpm => {
+    const score = ArrangementScore.parse({ ...score_data(), schema_version: 2, tempo_bpm });
+    const lines = ["bike ".repeat(20).trim(), "call ".repeat(20).trim()];
+    expect(() => score_lyric_timing(score, lines, {})).toThrow("rhythmic phrases");
+    const fitted = fit_score_to_lyrics(score, lines, {});
+    expect(fitted).toEqual({ ...score, bars: 10 });
+    expect(score.bars).toBe(8);
+    expect(fit_score_to_lyrics(fitted, lines, {})).toEqual(fitted);
+    const timing = score_lyric_timing(fitted, lines, {});
+    const compiled = compile_score(fitted, timing);
+    expect(compiled.timing).toHaveLength(40);
+    expect(compiled.timing.map(row => row.syllable).join("")).toBe(lines.join("").replaceAll(" ", ""));
+    expect(compiled.timing.every(row => row.start_seconds + row.duration_seconds <= Math.min(25, 8 * 240 / tempo_bpm) + 1e-9)).toBe(true);
+    expect(compiled.duration_seconds).toBeCloseTo(10 * 240 / tempo_bpm);
+  });
+  it("keeps fitting and legacy forms unchanged and rejects lyrics beyond the bounded capacity", () => {
+    const score = ArrangementScore.parse({ ...score_data(), schema_version: 2 });
+    const lines = ["Cedar Loop brings bright sound to your day", "Call Cedar Loop today"];
+    expect(fit_score_to_lyrics(score, lines, {})).toEqual(score);
+    expect(fit_score_to_lyrics({ ...score, schema_version: 1 }, lines, {})).toEqual({ ...score, schema_version: 1 });
+    const four_lines = Array(4).fill("bike ".repeat(12).trim());
+    const fitted = fit_score_to_lyrics(score, four_lines, {});
+    expect(fitted.bars).toBe(12);
+    expect(score_lyric_timing(fitted, four_lines, {})).toHaveLength(48);
+    expect(() => fit_score_to_lyrics(score, ["bike ".repeat(65).trim()], {})).toThrow("twelve bars");
+    const slow = fit_score_to_lyrics({ ...score, tempo_bpm: 100 }, four_lines, {});
+    expect(score_lyric_timing(slow, four_lines, {}).every(row => row.start_seconds + row.duration_seconds <= 25)).toBe(true);
+  });
   it.each([
     { tempo_bpm: 100, key_root: 0, mode: "major" },
     { tempo_bpm: 120, key_root: 2, mode: "major" },

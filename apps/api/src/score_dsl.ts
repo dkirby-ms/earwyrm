@@ -62,10 +62,48 @@ export type ArrangementScore = z.infer<typeof ArrangementScore>;
 /** Strict provider output for newly composed jingles; stored v1 scores remain accepted separately. */
 export const NewArrangementScore = ArrangementScore.safeExtend({ schema_version: z.literal(2) });
 
+function score_syllables(lines: readonly string[], pronunciations: Record<string, string[]>): string[][] {
+  const syllables = lines.map(line => lyric_syllables(line, pronunciations));
+  const count = syllables.reduce((total, line) => total + line.length, 0);
+  if (count < 8 || count > 176) throw new RangeError("Score timing requires 8 to 176 lyric syllables");
+  return syllables;
+}
+
+/** Shared capacity calculation for fitting and timing, including intro, phrase rests and cadence. */
+function phrase_layout(score: ArrangementScore, counts: readonly number[]) {
+  const bar_seconds = 240 / score.tempo_bpm;
+  const first_bar = Math.max(2, Math.ceil(3 / bar_seconds - 1e-9));
+  const bars = counts.map(count => Math.ceil((count + 2) / 8));
+  if (counts.some(count => !count)) throw new RangeError("Lyrics do not fit the score's rhythmic phrases");
+  const minimum_bars = first_bar + bars.reduce((sum, length) => sum + length, 0) + 2;
+  const vocal_limit_bar = Math.floor(25 / bar_seconds + 1e-9);
+  return { first_bar, bars, minimum_bars, end_bar: Math.min(score.bars - 2, vocal_limit_bar), vocal_limit_bar };
+}
+
+/**
+ * Extend an undersized v2 score to the smallest fitting whole-bar form without changing its music.
+ *
+ * V1 scores and already-fitting forms are unchanged. The provider score is not mutated.
+ * @throws A `RangeError` when all syllables and phrase rests cannot fit within 12 bars and the 25-second vocal limit.
+ */
+export function fit_score_to_lyrics(
+  input: unknown,
+  lines: readonly string[],
+  pronunciations: Record<string, string[]>,
+): ArrangementScore {
+  const score = ArrangementScore.parse(input);
+  if (score.schema_version === 1) return score;
+  const { minimum_bars, vocal_limit_bar } = phrase_layout(score, score_syllables(lines, pronunciations).map(line => line.length));
+  if (minimum_bars > 12 || minimum_bars - 2 > vocal_limit_bar) {
+    throw new RangeError("Lyrics do not fit within twelve bars and the score's vocal window");
+  }
+  return ArrangementScore.parse({ ...score, bars: Math.max(score.bars, minimum_bars) });
+}
+
 /**
  * Places complete lyric syllables in the vocal window; v2 uses stressed eighth-note phrases with rests.
  *
- * @param input - A version-one arrangement score.
+ * @param input - A versioned arrangement score; use `fit_score_to_lyrics` first to extend an undersized v2 form.
  * @param lines - Accepted lyric lines in their displayed order.
  * @param pronunciations - The pronunciation overrides used when the lyrics were accepted.
  * @throws A `RangeError` when the lyrics cannot fit the score's bounded vocal window.
@@ -76,9 +114,8 @@ export function score_lyric_timing(
   pronunciations: Record<string, string[]>,
 ): TimedSyllable[] {
   const score = ArrangementScore.parse(input);
-  const syllables = lines.map(line => lyric_syllables(line, pronunciations));
+  const syllables = score_syllables(lines, pronunciations);
   const count = syllables.reduce((total, line) => total + line.length, 0);
-  if (count < 8 || count > 176) throw new RangeError("Score timing requires 8 to 176 lyric syllables");
   if (score.schema_version === 2) return phrase_timing(score, syllables, lines.map(line => lyric_stresses(line, pronunciations)));
 
   const duration_seconds = score.bars * 240 / score.tempo_bpm;
@@ -111,10 +148,8 @@ function phrase_slots(count: number, budget: number, weights: readonly number[],
 
 function phrase_timing(score: ArrangementScore, syllables: string[][], stresses: number[][]): TimedSyllable[] {
   const bar_seconds = 240 / score.tempo_bpm, step_seconds = bar_seconds / 8;
-  const first_bar = Math.ceil(3 / bar_seconds - 1e-9);
-  const end_bar = Math.min(score.bars - 2, Math.floor(25 / bar_seconds));
-  const bars = syllables.map(line => Math.ceil((line.length + 2) / 8));
-  if (syllables.some(line => !line.length) || bars.reduce((sum, length) => sum + length, 0) > end_bar - first_bar) {
+  const { first_bar, end_bar, bars, minimum_bars } = phrase_layout(score, syllables.map(line => line.length));
+  if (minimum_bars - 2 > end_bar) {
     throw new RangeError("Lyrics do not fit the score's rhythmic phrases");
   }
   let remaining = end_bar - first_bar - bars.reduce((sum, length) => sum + length, 0);

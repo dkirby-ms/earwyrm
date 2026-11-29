@@ -1575,6 +1575,53 @@ describe('guarded paid score composition', () => {
     finally { verify.close(); }
   });
 
+  it.each(['new', 'saved'] as const)('fits a %s undersized provider score and replays its exact artifacts without another paid call', async source => {
+    const root = root_dir();
+    const score = ArrangementScore.parse({ ...test_score, schema_version: 2, hook_motif: [0, 2, 4, 2] });
+    const score_composer = { compose: vi.fn(async () => score) };
+    const { app, store, access_token } = await fixture({
+      data_dir: root, environ: { ...lyric_limits, LYRIC_ENABLED: 'true' }, lyric_backend, score_composer,
+    });
+    const original = await save_accepted_lyric_option(store);
+    if (!original.result.output) throw new Error('Accepted fixture lyrics are missing');
+    const hook = `${original.request.brief.name}, a tune up for your ride, for your next bright day`;
+    const lines = [hook, original.request.cta];
+    const option = await store.save_lyric_option('user-a', original.request, LyricResult.parse({
+      ...original.result,
+      output: { ...original.result.output, hook, lyrics: lines.join('\n'),
+        syllables_per_line: lines.map(line => lyric_syllables(line, original.request.pronunciations).length) },
+    }));
+    expect(() => score_lyric_timing(score, lines, original.request.pronunciations)).toThrow('rhythmic phrases');
+    if (source === 'saved') {
+      const logical_job_id = `score-${createHash('sha256')
+        .update(canonical_json([issuer, 'user-a', option.option_id, 'compose'])).digest('hex')}`;
+      const request_sha256 = createHash('sha256').update(canonical_json(score_prompt(option.request, option.result))).digest('hex');
+      const claim = await store.claim_score_compose({
+        owner: 'user-a', logical_job_id, request_sha256, cost: '0.02', cap: '1', total: '5',
+      });
+      await store.commit_score_compose('user-a', logical_job_id, request_sha256, score,
+        { provider: 'injected', deployment: null }, claim.attempt_count);
+    }
+    const post = () => request(app).post('/api/score/compose')
+      .auth(access_token, { type: 'bearer' }).send(body_for(option.option_id));
+    const first = await post();
+    expect(first.status, JSON.stringify(first.body)).toBe(200);
+    expect(first.body.score).toEqual({ ...score, bars: 10 });
+    expect(first.body.composition.duration_seconds).toBe(20);
+    expect(first.body.composition.syllable_timing.map((row: { syllable: string }) => row.syllable).join(''))
+      .toBe(lines.join('').replace(/[^a-z]/gi, ''));
+    const retry = await post();
+    expect(retry.status).toBe(200);
+    expect(retry.body).toEqual(first.body);
+    expect(score_composer.compose).toHaveBeenCalledTimes(source === 'new' ? 1 : 0);
+    const db = new DatabaseSync(store.database_path);
+    try {
+      const saved = db.prepare('SELECT score_json, attempt_count FROM score_reservations').get();
+      expect(JSON.parse(String(saved?.score_json))).toEqual(score);
+      expect(saved?.attempt_count).toBe(1);
+    } finally { db.close(); }
+  });
+
   it('commits one score, replays the committed result, and charges later text actions to the shared budget', async () => {
     const root = root_dir();
     const score_composer = { compose: vi.fn(async (_input: unknown) => test_score) };

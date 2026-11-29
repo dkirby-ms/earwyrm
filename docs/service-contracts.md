@@ -154,6 +154,14 @@ generation. It validates the returned versioned score, screens the resulting
 melody, then compiles and renders tempo-aware MIDI and backing audio locally.
 The score, provider provenance and digest-bearing artifacts use the durable job
 store.
+Before rendering a v2 score, the application extends an undersized form to the
+smallest fitting length, up to 12 bars. Tempo, key, hook, tracks, and every lyric
+syllable are preserved, with intro, phrase rests, and two cadence bars reserved.
+The 25-second vocal limit still applies; lyrics that exceed the bounded capacity
+are rejected. This local adjustment makes no additional model call and also
+applies when recovering an already-saved score. The paid ledger retains the
+original provider score; rendered artifacts and the API response contain the
+fitted form. V1 scores and already-fitting v2 forms retain their existing length.
 
 The score job ID is stable for the accepted option. Repeating the same request
 recovers the committed score and artifacts without another model call; changed

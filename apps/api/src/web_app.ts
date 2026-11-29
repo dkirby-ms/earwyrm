@@ -15,7 +15,7 @@ import { JINGLE_VOICE_MAX_CHARACTERS, JingleDescription, JingleDirection, type J
 import { DiagnosticPersistenceFailure, jingle_diagnostic, safe_jingle_reason, set_jingle_diagnostic_stage, set_jingle_provider_recorder, trace_jingle, type JingleStage } from './jingle_diagnostics.js';
 import { current_jingle_stage_elapsed_ms, finish_jingle_stage, transition_jingle_stage, type JingleProgressTiming } from './jingle_progress_timing.js';
 import { AzureScoreComposer, score_prompt, ScoreProviderProvenance, type ScoreComposer } from './score_cloud.js';
-import { ArrangementScore, score_lyric_timing, type ArrangementScore as Arrangement } from './score_dsl.js';
+import { ArrangementScore, fit_score_to_lyrics, score_lyric_timing, type ArrangementScore as Arrangement } from './score_dsl.js';
 import { brand_pronunciations, has_cta_rhyme, LyricRequest, LyricResult, LyricRuleError, normalize_spoken_text, validate_draft } from './lyrics.js';
 import { bind_timing, digest, GuidedPreview, guided_pronunciations, known_meter, phrase_counts } from './guided_arrangement.js';
 import { PreviewCompositionRequest, preview_duration } from './melody.js';
@@ -1095,7 +1095,9 @@ export function create_app(options: CreateAppOptions = {}): Express {
     let composition;
     try {
       await on_backing?.();
-      const timing = score_lyric_timing(score, result.output.lyrics.split('\n'), lyric_request.pronunciations);
+      const lines = result.output.lyrics.split('\n');
+      score = fit_score_to_lyrics(score, lines, lyric_request.pronunciations);
+      const timing = score_lyric_timing(score, lines, lyric_request.pronunciations);
       const melody = new MelodyService(join(store.root, 'melody'), { database_url: store.database_url ?? undefined });
       composition = await melody.submit_score({
         schema_version: 1, logical_job_id, request_sha256, product_path: lyric_request.product_path,
