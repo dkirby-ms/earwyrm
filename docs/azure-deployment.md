@@ -347,7 +347,7 @@ does not reset existing data. Paid-text tables are added only when
 including Azure's `True` value. A failed upgrade or validation prevents the
 worker from starting.
 If chat remains unavailable after deployment, also verify the account's
-`paid_speech` entitlement, text configuration, and lyric-budget table.
+`paid_speech` entitlement, text configuration, and usage-record schema.
 
 `preview` is optional and still leaves an existing app stopped. Use
 `provision` only if you need infrastructure without deploying the app, such
@@ -432,12 +432,12 @@ settings. It adds no composer-specific deployment flag or mandatory preview
 gate; each paid score request still requires explicit user consent.
 
 Set these nonsecret variables once in the `earwyrm-web` GitHub environment,
-and update them when pricing, model configuration, or budget limits change:
+and update them when optional pricing or model configuration changes:
 
 | Variable | JSON fields |
 |---|---|
-| `EARWYRM_SPEECH_SETTINGS` | `perRunCapUsd`, `totalBudgetUsd`, `usdPerMillionCharacters`, `rateSource`, `rateCheckedOn` |
-| `EARWYRM_LYRIC_SETTINGS` | `modelName`, `modelVersion`, `modelSku`, `modelCapacity`, `modelCallMaxUsd`, `safetyCallMaxUsd`, `perActionCapUsd`, `totalBudgetUsd` |
+| `EARWYRM_SPEECH_SETTINGS` | Optional: `usdPerMillionCharacters`, `rateSource`, `rateCheckedOn`; `{}` enables Speech without pricing |
+| `EARWYRM_LYRIC_SETTINGS` | Required: `modelName`, `modelVersion`, `modelSku`, `modelCapacity`; optional: `modelCallMaxUsd`, `safetyCallMaxUsd` |
 
 Set each settings variable to one JSON object. Use quoted strings for all
 values except `modelCapacity`, which is a positive integer in Azure's
@@ -449,18 +449,22 @@ provision. Never include a key or token. Use the regional S0 neural Speech rate
 per million characters, a pricing URL or quote reference for `rateSource`, and
 the date you checked it (`YYYY-MM-DD`) for `rateCheckedOn`. The deployment
 attaches the new account ID and region automatically; no media-share file or
-Speech key is needed.
+Speech key is needed. Missing or invalid price metadata makes estimates
+unavailable, not generation unavailable. Deprecated `perRunCapUsd`,
+`perActionCapUsd`, and `totalBudgetUsd` fields remain accepted for older JSON
+but are ignored and no longer injected as runtime spending limits.
 
 The deployment identity needs permission to create Cognitive Services
 accounts, model deployments, and scoped role assignments. The existing
-`paid_speech` entitlement and [text and Speech caps](service-contracts.md#browser-chat-and-exact-vocals)
-still govern requests. Deployment does not make billable model or Speech calls
+`paid_speech` entitlement still governs legacy requests; enabled baseline users
+can generate full jingles. Application monetary caps do not govern requests.
+Deployment does not make billable model or Speech calls
 to test the endpoints. After deployment, verify managed identity, Speech word
 timings, structured model output, and both Content Safety checks on the PoC.
 
 Before enabling paid score use, verify that the selected model/version supports
 the required structured output and confirm current uncached model pricing,
-output-token limits, and the per-action and shared text-budget ceilings. The
+output-token limits, and available provider quota. The
 deployment workflow does not test paid score generation or validate provider
 timeout and billing reconciliation behavior.
 
@@ -553,15 +557,16 @@ This command can be repeated and refuses an uninitialized or incomplete
 store. Do not use `initialize-fresh` to upgrade an existing store; it resets
 application records and known runtime files.
 
-The additive upgrade also creates persistent budget-limit overrides and adds
-nullable owner attribution to historical lyric reservations. It preserves
-usage and permissions. Administrators can then use **Manage access** >
-**Budgets and usage** to edit shared totals and per-user lifetime allowances.
-Environment totals remain defaults until an administrator saves an override;
-per-action caps and service-enable settings remain operator controlled.
-All users default to a $5 lifetime trial allowance, with attributable history
-counted. See [budget administration](audio-poc/web-app.md#manage-budgets) for
-accounting semantics and the protected API.
+The additive upgrade preserves usage, permissions, owner attribution and
+legacy budget overrides, while making Speech/text/score estimate columns
+nullable. Startup validation requires this migration; use the explicit upgrade
+path for an existing store, never a reset. Old overrides and environment caps
+no longer enforce spending limits. Administrators can use **Manage access** >
+**Usage** for informational estimates and recorded actuals, without allowance
+administration. Historical unknown usage does not block unrelated new jingles;
+same-job recovery and unknown-outcome safeguards remain.
+See [usage reporting](audio-poc/web-app.md#view-usage) for accounting semantics
+and protected compatibility APIs.
 
 ### Diagnose container startup failures
 

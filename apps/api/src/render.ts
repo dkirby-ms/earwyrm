@@ -24,14 +24,16 @@ const Evidence = z.object({
   tier: z.literal('S0'),
   region: z.string().trim().min(1),
   resource_reference: z.string().trim().min(1),
-  rate_source: z.string().trim().min(1),
-  rate_checked_on: z.iso.date(),
-  usd_per_million_characters: z.union([z.string(), z.number()]),
+  rate_source: z.unknown().optional(),
+  rate_checked_on: z.unknown().optional(),
+  usd_per_million_characters: z.unknown().optional(),
   commercial_use_basis: z.string().trim().min(1).nullable().optional(),
 }).passthrough();
-/** Non-secret resource, rate and rights evidence; the rate is normalized to a decimal string. */
+/** Validated resource/rights evidence with optional normalized informational pricing. */
 export type SpeechEvidence = z.infer<typeof Evidence> & {
-  usd_per_million_characters: string;
+  usd_per_million_characters: string | null;
+  rate_source: string | null;
+  rate_checked_on: string | null;
 };
 
 /** Writes strict JSON, refusing NaN and Infinity instead of silently turning them into null. */
@@ -62,32 +64,39 @@ export function load_inputs(): Array<[AdvertiserBrief, string]> {
   });
 }
 
-/** Reads positive dated S0 pricing evidence; no free-tier price or commercial approval is inferred. */
+/** Reads S0 resource evidence; missing pricing does not imply free usage. */
 export function load_evidence(path: string): SpeechEvidence {
   return parse_speech_evidence(readFileSync(path, 'utf8'));
 }
 
-/** Validates the same S0 pricing evidence for deployment configuration and local files. */
+/** Validates resource evidence and makes missing or invalid informational pricing unavailable. */
 export function parse_speech_evidence(json: string): SpeechEvidence {
   const evidence = Evidence.parse(JSON.parse(json) as unknown);
-  if (evidence.rate_checked_on > new Date().toISOString().slice(0, 10)) {
-    throw new Error('Rate evidence cannot be dated in the future');
-  }
-  const rate = new Decimal(evidence.usd_per_million_characters);
-  if (!rate.isFinite() || rate.lte(0)) throw new Error('Supply a finite positive USD rate per million characters');
-  return { ...evidence, usd_per_million_characters: rate.toString() };
+  const checked = z.iso.date().safeParse(evidence.rate_checked_on);
+  const source = typeof evidence.rate_source === 'string' ? evidence.rate_source.trim() : '';
+  const raw = evidence.usd_per_million_characters;
+  const valid_rate = (typeof raw === 'string' && /^\d+(?:\.\d+)?$/.test(raw.trim())) ||
+    (typeof raw === 'number' && Number.isFinite(raw));
+  const rate = valid_rate ? new Decimal(raw as string | number) : null;
+  const priced = checked.success && checked.data <= new Date().toISOString().slice(0, 10) && source &&
+    rate?.isFinite() && rate.gt(0);
+  return { ...evidence, rate_source: source || null, rate_checked_on: checked.success ? checked.data : null,
+    usd_per_million_characters: priced ? rate!.toString() : null };
 }
 
 /** Estimates plain-ASCII character usage without a free-tier assumption. */
-export function cost_for(text: string, evidence: Pick<SpeechEvidence, 'usd_per_million_characters'>): Decimal {
-  return new Decimal(text.length).mul(evidence.usd_per_million_characters).div(1_000_000);
+export function cost_for(text: string, evidence: { usd_per_million_characters: string }): Decimal;
+export function cost_for(text: string, evidence: Pick<SpeechEvidence, 'usd_per_million_characters'>): Decimal | null;
+export function cost_for(text: string, evidence: Pick<SpeechEvidence, 'usd_per_million_characters'>): Decimal | null {
+  return evidence.usd_per_million_characters === null ? null
+    : new Decimal(text.length).mul(evidence.usd_per_million_characters).div(1_000_000);
 }
 
 /** Numeric proof gates do not establish listening quality, rights or broadcast approval. */
 export function gate(duration: number, elapsed: number, cost: number | null, expected_duration = 30, tempo_bpm?: number): 'Pass' | 'Pending' | 'Fail' {
   const expected_audio_duration = Math.round(expected_duration * SAMPLE_RATE) / SAMPLE_RATE;
   if (!valid_render_duration(expected_duration, tempo_bpm) || !(duration >= expected_audio_duration - 0.5 && duration <= expected_audio_duration) || !Number.isFinite(elapsed) || elapsed < 0 || elapsed >= 300 ||
-    (cost !== null && (!Number.isFinite(cost) || cost < 0 || cost >= 0.5))) return 'Fail';
+    (cost !== null && (!Number.isFinite(cost) || cost < 0))) return 'Fail';
   return cost === null ? 'Pending' : 'Pass';
 }
 
@@ -127,8 +136,8 @@ export interface RenderOutput extends Record<string, unknown> {
   azure_usage: {
     attempt_id: string | null;
     submitted_characters: number;
-    request_cost_usd: string;
-    allocated_cost_usd: string;
+    request_cost_usd: string | null;
+    allocated_cost_usd: string | null;
     [key: string]: unknown;
   };
 }
@@ -172,7 +181,7 @@ export async function render_brief(
   let alignment: unknown[] = [];
   let request_cost: Decimal | null = null;
   if (provider) {
-    if (!evidence) throw new Error('Azure rendering requires usage-rate evidence');
+    if (!evidence) throw new Error('Azure rendering requires resource evidence');
     request_cost = cost_for(text, evidence);
     attempt = {
       attempt_id, status: 'submitted', submitted_at: new Date().toISOString(),
@@ -188,8 +197,8 @@ export async function render_brief(
     });
     Object.assign(attempt, {
       status: 'synthesis_completed', result_id: utterance.result_id,
-      calculated_request_cost_usd: request_cost.toString(),
-      cost_status: 'Calculated estimate; reconcile with Azure billing',
+      calculated_request_cost_usd: request_cost?.toString() ?? null,
+      cost_status: request_cost ? 'Calculated estimate; reconcile with Azure billing' : 'Estimate unavailable; provider charges apply',
     });
     save_json(join(directory, 'attempt.json'), attempt);
     await options.on_stage?.('mix');
@@ -246,8 +255,8 @@ export async function render_brief(
         attempt_id: attempt ? attempt_id : null, submitted_characters: attempt ? text.length : 0,
         allocation_fraction: attempt ? '0.5' : null,
         allocated_characters: attempt ? new Decimal(text.length).div(2).toString() : '0',
-        request_cost_usd: request_cost?.toString() ?? '0',
-        allocated_cost_usd: request_cost?.div(2).toString() ?? '0',
+        request_cost_usd: attempt ? request_cost?.toString() ?? null : '0',
+        allocated_cost_usd: attempt ? request_cost?.div(2).toString() ?? null : '0',
         basis: attempt ? 'One shared request, 50/50 pair allocation' : 'No Azure request; instrumental-only',
         rate_evidence: evidence, billing_reconciled: false,
       },
@@ -268,7 +277,7 @@ export async function render_brief(
   for (const row of rows) {
     row.render_seconds = elapsed;
     row.render_time_basis = 'Shared brief render, including synthesis and both mixes';
-    row.numeric_gates = gate(row.duration_seconds, elapsed, request_cost?.toNumber() ?? 0, duration_seconds, tempo_bpm);
+    row.numeric_gates = gate(row.duration_seconds, elapsed, attempt ? request_cost?.toNumber() ?? null : 0, duration_seconds, tempo_bpm);
     if (row.numeric_gates === 'Fail') row.status = 'Fail';
   }
   save_json(join(directory, 'manifest.json'), {

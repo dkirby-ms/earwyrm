@@ -61,21 +61,24 @@ Create a local JSON evidence file with these fields:
 |---|---|
 | `tier`, `region` | `S0` and the configured resource region |
 | `resource_reference` | Non-secret reference to the resource and tier evidence |
-| `usd_per_million_characters` | Positive rate for that account, region, and voice |
-| `rate_source`, `rate_checked_on` | Pricing evidence and the date checked (YYYY-MM-DD) |
+| `usd_per_million_characters` | Optional positive informational rate for that account, region, and voice |
+| `rate_source`, `rate_checked_on` | Optional pricing evidence and date checked (YYYY-MM-DD) |
 | `commercial_use_basis` | A reviewed rights-evidence reference, or `null` if not established |
 
 See [Azure Speech pricing](https://azure.microsoft.com/en-us/pricing/details/speech/)
 and the [synthetic voice FAQ](https://learn.microsoft.com/azure/ai-services/speech-service/faq-tts).
-The following cap is an example, not a price quote:
+Explicitly select paid Azure rendering:
 
 ```bash
 npm run render -- --azure \
-  --evidence renders/speech-evidence.json \
-  --max-cost-usd 0.05
+  --evidence renders/speech-evidence.json
 ```
 
-Preflight checks the evidence and cap. The CLI makes one stock-voice request
+Preflight checks credentials and resource evidence, not spending limits.
+Missing/invalid pricing leaves costs unavailable; provider charges apply.
+Managed-identity resource configuration can be used without an evidence file.
+Legacy `--max-cost-usd` is accepted with a deprecation warning and ignored;
+it does not cap spend. The CLI makes one stock-voice request
 per brief and reuses it for two treatments: a vocoded version and a spoken
 tagline over the instrumental bed. Instrumental-only runs do not test vocal
 quality. If a paid run times out or is interrupted, reconcile usage before

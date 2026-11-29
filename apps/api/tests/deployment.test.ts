@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -130,6 +130,41 @@ process.exitCode = response.status ?? 0;
 }
 
 describe('deployment maintenance gate without Azure access', () => {
+  it.each(['old', 'absent', 'malformed', 'missing-model'])('validates the real settings shell with %s monetary metadata without Azure access', scenario => {
+    const workflow = readFileSync(new URL('../../../.github/workflows/deploy-web.yml', import.meta.url), 'utf8');
+    const block = workflow.match(/          speech_settings=\$[\s\S]*?(?=          az extension add)/)?.[0];
+    if (!block) throw new Error('Settings validation block is missing');
+    const speech = scenario === 'old'
+      ? { usdPerMillionCharacters: '15', rateSource: 'TEST-ONLY', rateCheckedOn: '2026-01-01', perRunCapUsd: '1', totalBudgetUsd: '5' }
+      : scenario === 'malformed' ? { usdPerMillionCharacters: [], rateSource: false, rateCheckedOn: 'invalid', perRunCapUsd: -1 } : {};
+    const lyric = {
+      modelName: scenario === 'missing-model' ? '' : 'test-model', modelVersion: 'test-version', modelSku: 'Standard', modelCapacity: 1,
+      ...(scenario === 'old' ? { modelCallMaxUsd: '0.01', safetyCallMaxUsd: '0.002', perActionCapUsd: '1', totalBudgetUsd: '5' } : {}),
+      ...(scenario === 'malformed' ? { modelCallMaxUsd: {}, safetyCallMaxUsd: 'invalid', perActionCapUsd: 0, totalBudgetUsd: 'Infinity' } : {}),
+    };
+    const result = spawnSync('bash', ['-c', `set -euo pipefail\n${block}\nprintf '%s\\n' "$speech_settings" "$lyric_settings"`], {
+      env: { PATH: process.env.PATH, SPEECH_SETTINGS: JSON.stringify(speech), LYRIC_SETTINGS: JSON.stringify(lyric) },
+      encoding: 'utf8', timeout: 5000,
+    });
+    expect(result.error).toBeUndefined();
+    expect(result.status).toBe(scenario === 'missing-model' ? 1 : 0);
+    if (scenario === 'missing-model') {
+      expect(result.stdout).toContain('needs a model name');
+      return;
+    }
+    const [normalized_speech, normalized_lyric] = result.stdout.trim().split('\n').slice(-2)
+      .map(line => JSON.parse(line) as Record<string, unknown>);
+    expect(normalized_speech).not.toHaveProperty('perRunCapUsd');
+    expect(normalized_speech).not.toHaveProperty('totalBudgetUsd');
+    expect(normalized_lyric).not.toHaveProperty('perActionCapUsd');
+    expect(normalized_lyric).not.toHaveProperty('totalBudgetUsd');
+    expect(normalized_speech?.usdPerMillionCharacters).toBe(scenario === 'old' ? '15' : null);
+    expect(normalized_speech?.rateSource).toBe(scenario === 'old' ? 'TEST-ONLY' : null);
+    expect(normalized_lyric?.modelCallMaxUsd).toBe(scenario === 'old' ? '0.01' : null);
+    expect(normalized_lyric?.safetyCallMaxUsd).toBe(scenario === 'old' ? '0.002' : scenario === 'malformed' ? 'invalid' : null);
+    expect(normalized_lyric?.modelName).toBe('test-model');
+    if (scenario !== 'old') expect(result.stdout).toContain('::warning::Speech pricing');
+  });
   it('prints the missing setting name and exits nonzero before invoking Azure', () => {
     const test = fixture();
     delete test.environ.AZURE_KEY_VAULT_NAME;

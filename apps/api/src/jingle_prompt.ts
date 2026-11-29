@@ -17,7 +17,7 @@ export const JingleDirection = z.strictObject({
 });
 export type JingleDirection = z.infer<typeof JingleDirection>;
 
-/** Worst-case provider reservation for one generation, in USD; excludes hosting. */
+/** Informational workload estimate, not a spending cap or invoice; excludes hosting. */
 export interface JingleEstimate {
   model_and_safety_max_usd: string;
   speech_max_usd: string;

@@ -96,9 +96,10 @@ application permissions. Operators can also use
    alone. These risk checks hold generation only when the server environment
    sets `EARWYRM_LYRICS_REQUIRE_HUMAN_REVIEW=true` (default: `false`);
    independent grounding and safety screening always apply.
-2. Check the cost estimate, then select **Generate jingle**. Displayed
+2. Select **Generate jingle** when services are ready. An estimate is optional
+   and never required to create a jingle. Displayed
    estimates round up to the nearest cent (for example,
-   `$0.001` displays as `$0.01`); raw estimates, budgets and recorded actual
+   `$0.001` displays as `$0.01`); raw estimates and recorded actual
    charges retain their original precision. Each displayed component rounds
    independently, so their displayed sum can exceed the displayed total.
    Generation starts paid calls without a separate confirmation. The server screens the lyrics,
@@ -121,7 +122,7 @@ application permissions. Operators can also use
    failed. Other failures name the last confirmed stage and a known recovery
    action. Share the diagnostic ID with an administrator for server-side
    details.
-   Expand **Step diagnostics** on a reached step for recorded budget checks,
+   Expand **Step diagnostics** on a reached step for recorded service checks,
    lyric attempts and outcomes, screening results, composition reference,
    Speech input characters and saved audio counts. When provider metadata is
    available, it includes the call count, latest operation, HTTP status and
@@ -145,82 +146,40 @@ remain enforced. Advertising-risk holds are opt-in as described above.
 
 ## Understand costs
 
-The estimate before generation is an upper bound based on configured model
-and screening limits, bounded retries, and the maximum Speech input. Afterward,
+The optional estimate before generation reflects configured model and
+screening prices, bounded retries, and the maximum Speech input. Afterward,
 the exact character count gives a narrower Speech estimate. Neither is an
 invoice. The amounts cover provider calls, not hosting.
 
 Record actual Speech and, when attributable, actual Foundry and Content Safety
 charges with a billing evidence reference. A combined actual cost is available
-only when both amounts are recorded. For the shared budget, a jingle counts for
-at least its Speech estimate even after reconciliation. An uncertain Speech
-attempt blocks further generation until it is reconciled.
+only when both amounts are recorded. Unknown costs are unavailable, not zero.
+Uncertain historical Speech usage does not block unrelated new jingles.
+Do not resubmit the same uncertain score job until its provider outcome is
+verified; committed scores still recover without another model call.
 
-Lyric generation reserves its configured action cap before provider calls.
-Failure or partial-completion status and token counts do not verify billed
-dollars. A lyric reservation stays pending at its full cap until an
-administrator records an actual amount supported by evidence attributable to
-that request. The app stores the evidence reference; it does not fetch or
-verify Azure billing records. Settlement replaces the reserve with the
-recorded actual, including zero when supported. Administrators can correct or
-reopen a settlement, and each change is retained in the reservation history.
-Reopening restores the pending hold. The two reported failures have not been
-verified against account-specific request and reservation records, so the
-reported $1.24 decrease cannot be attributed to two $0.62 reservations.
+## View usage
 
-## Manage budgets
+Open **Manage access**, then **Usage**. Administrators can inspect informational
+AI/safety and Speech estimates, recorded actuals, and user usage.
+Use **Refresh usage** to retry unavailable reporting. Reporting failures do not
+prevent workspace loading, access management, or generation.
 
-Open **Manage access**, then **Budgets and usage**. Administrators can inspect
-shared AI/safety and Speech usage, recorded actual charges, and individual
-lifetime balances. Select **Edit AI budget**, **Edit Speech budget**, or
-**Edit budget for** a user to open the budget dialog without leaving your place
-on the page. Enter the new total and select **Save budget limit**, or select
-**Cancel** or press Escape to discard the edit.
-Use **Refresh budgets** to reload current usage.
+There are no application spending caps, lifetime allowances, budget dialogs,
+or lyric settlement forms. Old environment caps and stored overrides are
+ignored; provider charges, quotas, authentication, safety screening, resource
+limits, and duplicate-job protections still apply.
 
-Every user, including administrators and existing enabled users, defaults to a
-$5 lifetime trial allowance across paid chat, lyrics, score composition, and
-Speech. Existing attributable usage counts toward that allowance. The creation
-workspace shows the current balance. Free previews remain free.
+Estimates remain separate from recorded actuals. An incomplete estimated total
+is unavailable, with its known partial subtotal and unknown-entry count shown.
+The API exposes `budget_enforced: false`, null `limit_usd`/`remaining_usd`,
+nullable `estimated_usage_usd`, `known_estimated_usage_usd`, and
+`unknown_estimate_count`. Deprecated `charged_usd` aliases the estimated total,
+not billed spend. Original history is preserved.
 
-An allowance is a total spending ceiling, not a top-up amount. To grant another
-$5 to a user with a $5 limit, set the limit to $10. Limits accept zero and up to
-12 decimal places. Lowering a limit below current usage leaves history intact,
-shows zero remaining, and prevents further paid reservations. Allowances do not
-reset monthly. Subscription billing and automatic premium grants are not
-implemented.
-
-Shared limits initially use `LYRIC_TOTAL_BUDGET_USD` and
-`SPEECH_TOTAL_BUDGET_USD`. Saved database overrides take precedence over those
-totals on subsequent reservations and survive restarts. Shared and per-user
-limits both apply; changing them does not enable disabled services, grant
-permissions, change price estimates, bypass reconciliation, or raise
-per-operation safety caps.
-
-Charged or reserved usage is conservative, not an invoice: pending lyric
-reservations retain their full caps until evidence-backed administrator
-settlement, while settled lyric reservations count at the recorded actual.
-Chat and score reservations keep their existing policies, and jingle Speech
-retains at least its estimate after reconciliation. The lyric reservation
-controls let administrators record evidence-backed lyric actuals. Speech and
-full-jingle actuals continue to use the existing owner-scoped attempt
-reconciliation workflow. Historical text reservations without owner information
-remain in the shared total and are shown separately; they are not assigned to a
-guessed user.
-
-Use the lyric reservation controls to settle a pending entry, correct a
-settlement, or reopen it when evidence needs review. The app records the
-evidence reference and audit history but does not verify or retrieve the
-underlying Azure billing record. Paid score composition keeps its existing
-reconciliation behavior: retries retain or increase the reservation for the
-current model-call ceiling and do not refund it.
-
-Budget endpoints are `GET /api/budget` for the caller's own balance and
-`GET/PUT /api/admin/budgets` for administrators. Writes require `renders.write`
-and current enabled administrator permission. The strict write body contains
-`scope` (`text`, `speech`, or `user`) and decimal-string `limit_usd`; user updates
-also require an existing user's `owner` subject. Actual charges and usage
-counters are not writable through this endpoint.
+Authenticated legacy reporting remains at `GET /api/budget` and
+`GET /api/admin/budgets`. Budget mutations (`PUT /api/admin/budgets`) now return
+`410 Gone` after authorization; no spending limit is saved.
 
 Administrators can settle or correct a lyric reservation with
 `POST /api/admin/lyric-reservations/:reservation_id/settle` or
@@ -231,8 +190,9 @@ Administrators can settle or correct a lyric reservation with
 The app enforces authorization and records the supplied evidence reference,
 but the administrator must verify that the evidence supports the amount.
 
-SQLite adds budget storage and nullable lyric ownership on initialization.
-PostgreSQL uses the existing additive upgrade path; see the
+SQLite migrates estimate columns to nullable on initialization while preserving
+history, indexes and foreign keys. PostgreSQL requires the existing explicit
+additive upgrade for nullable estimates before startup validation; see the
 [Azure runbook](../azure-deployment.md#shared-ai-configuration). Neither upgrade
 resets usage or grants new permissions.
 
@@ -243,7 +203,7 @@ Configure Foundry, Content Safety, and Speech using the
 For local development, follow the server-side
 [lyric writer configuration](../service-contracts.md#lyric-writer) and
 [Speech prerequisites](rendering.md#render-with-paid-speech). Enabled users
-can generate when provider configuration and budgets permit. The original CLI
+can generate when provider configuration permits, even without pricing. The original CLI
 experiments and lower-level endpoints are not part of the browser workflow.
 
 ## Troubleshoot and find local files

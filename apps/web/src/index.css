@@ -206,17 +206,7 @@ audio { display: block; width: 100%; min-width: 0; height: 2.6rem; margin-top: 0
 .budget-summary { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 20rem), 1fr)); gap: 1.5rem; }
 .budget-summary dt { font-weight: 700; }
 .budget-summary dd { margin: 0.4rem 0 0; }
-.budget-users, .budget-target { overflow-wrap: anywhere; }
-.lyric-reservation-list { display: grid; gap: 0; margin: 0; padding: 0; list-style: none; }
-.lyric-reservation-list > li { min-width: 0; padding-block: 1rem; border-top: 1px solid var(--line); }
-.lyric-reservation-summary { overflow-wrap: anywhere; }
-.lyric-reservation-history { margin-block: 0.75rem; }
-.lyric-reservation-history ol { display: grid; gap: 0.75rem; padding-inline-start: 1.5rem; }
-.lyric-reservation-history li p { overflow-wrap: anywhere; }
-.lyric-settlement-actions { display: grid; gap: 1rem; }
-.workspace-view .lyric-settlement-form { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr)); align-items: end; gap: 0.75rem; max-width: none; margin-block: 1rem; }
-.budget-limit-form p, .budget-limit-form .button-row { margin: 0; }
-.budget-limit-form button[aria-disabled="true"] { opacity: 0.6; cursor: not-allowed; }
+.budget-users { overflow-wrap: anywhere; }
 .workspace-view form { max-width: 44rem; }
 .architecture-view { max-width: 90rem; }
 .architecture-intro { font-size: 1.1rem; }
@@ -263,9 +253,6 @@ summary { cursor: pointer; font-weight: 700; min-height: 2.75rem; padding-block:
 details details { margin-top: 1rem; }
 pre { max-height: 24rem; max-width: 100%; overflow: auto; padding: 1rem; background: #f5eeeb; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 0.85rem; }
 code { overflow-wrap: anywhere; }
-dialog { width: min(100% - 2rem, 35rem); max-height: calc(100dvh - 2rem); overflow: auto; padding: 0; border: 1px solid var(--line); border-radius: 6px; color: var(--ink); background: var(--paper); box-shadow: 0 1.5rem 5rem rgb(0 0 0 / 25%); }
-dialog::backdrop { background: rgb(34 43 53 / 65%); }
-.dialog-content { padding: clamp(1.5rem, 4vw, 2.5rem); }
 .estimate-lyric { margin-block: 1.25rem; padding: 1rem; border: 1px solid #ad8d17; border-radius: 4px; background: var(--selected); }
 .estimate-lyric p { margin: 0; font-size: 0.95rem; }
 .estimate-lyric .lyric-text { margin-top: 0.65rem; }

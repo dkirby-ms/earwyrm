@@ -3,11 +3,10 @@ import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
-import { Decimal } from 'decimal.js';
-import { AzureSpeech } from './speech.js';
-import { REPOSITORY_ROOT, cost_for, load_evidence, load_inputs, render_brief, save_json, type RenderOutput } from './render.js';
+import { AzureSpeech, speech_settings } from './speech.js';
+import { REPOSITORY_ROOT, load_evidence, parse_speech_evidence, load_inputs, render_brief, save_json, type RenderOutput } from './render.js';
 
-/** Renders offline unless paid mode, evidence and a finite positive budget are explicitly selected. */
+/** Renders offline unless Azure mode is explicitly selected; provider charges are not capped. */
 export async function main(arguments_: string[] = process.argv.slice(2)): Promise<number> {
   const { values } = parseArgs({
     args: arguments_,
@@ -26,15 +25,19 @@ export async function main(arguments_: string[] = process.argv.slice(2)): Promis
   let evidence = null;
   let provider = null;
   if (values.azure) {
-    if (!values.evidence || !values['max-cost-usd']) throw new Error('--azure requires --evidence and --max-cost-usd');
-    evidence = load_evidence(values.evidence);
-    if (evidence.region !== process.env.SPEECH_REGION) throw new Error('Evidence region must match SPEECH_REGION');
-    const budget = new Decimal(values['max-cost-usd']);
-    const estimate = inputs.reduce((sum, [, text]) => sum.add(cost_for(text, evidence!)), new Decimal(0));
-    if (!budget.isFinite() || budget.lte(0) || estimate.gt(budget)) {
-      throw new Error('Estimated requests exceed the finite positive --max-cost-usd budget');
+    const settings = speech_settings();
+    if (!values.evidence && !('resourceId' in settings)) throw new Error('--azure with key authentication requires --evidence for resource identity, not pricing');
+    evidence = values.evidence ? load_evidence(values.evidence) : parse_speech_evidence(JSON.stringify({
+      tier: 'S0', region: settings.region, resource_reference: 'resourceId' in settings ? settings.resourceId : '',
+    }));
+    const resource = evidence.resource_reference.trim().toLowerCase();
+    if (evidence.region !== settings.region || /^(your |replace |<)/.test(resource) || resource.includes('placeholder') ||
+        ('resourceId' in settings && resource !== settings.resourceId.toLowerCase())) {
+      throw new Error('Evidence resource and region must match Speech configuration');
     }
-    provider = new AzureSpeech();
+    if (values['max-cost-usd'] !== undefined) console.error('WARNING: --max-cost-usd is deprecated and ignored; it does not cap spend.');
+    console.error('INFO: Azure provider charges apply. No application spending cap is enforced.');
+    provider = new AzureSpeech(settings);
   } else if (values.evidence !== undefined || values['max-cost-usd'] !== undefined) {
     throw new Error('Azure evidence/budget options require --azure');
   }

@@ -84,11 +84,15 @@ export interface UserAccess {
   readonly paid_speech: boolean
 }
 
-/** Exact USD budget values; shared limits can be unconfigured, but user limits are lifetime allowances. */
+/** Informational USD estimates; incomplete totals remain unavailable with an explicit partial subtotal. */
 export interface BudgetBalance {
-  readonly limit_usd: string | null
-  readonly charged_usd: string
-  readonly remaining_usd: string | null
+  readonly budget_enforced: false
+  readonly limit_usd: null
+  readonly charged_usd: string | null
+  readonly remaining_usd: null
+  readonly estimated_usage_usd: string | null
+  readonly known_estimated_usage_usd: string
+  readonly unknown_estimate_count: number
 }
 
 /** Budget totals with lyric holds and administrator-recorded verified lyric actuals separated. */
@@ -203,7 +207,8 @@ export interface Output {
 export interface PaidAttempt {
   readonly attempt_id: string
   readonly status: string
-  readonly estimated_cost_usd: string
+  readonly estimated_cost_usd: string | null
+  readonly jingle?: boolean
   readonly actual_cost_usd?: string | null
   readonly jingle_estimate?: JingleEstimate | null
   readonly jingle_ai_actual_cost_usd?: string | null
@@ -216,8 +221,10 @@ export interface JingleEstimate {
 }
 
 export interface JingleHistory {
+  readonly generation_available: boolean
   readonly estimate: JingleEstimate | null
   readonly unavailable_reason: string | null
+  readonly estimate_unavailable_reason: string | null
   readonly runs: readonly RenderRun[]
 }
 

@@ -19,6 +19,7 @@ import { create_app, main as platform_main } from '../src/platform_service.js';
 import { create_server as melody_server } from '../src/melody_mcp.js';
 import { create_server as lyric_server } from '../src/lyric_mcp.js';
 import { cost_for, gate, load_inputs, render_brief } from '../src/render.js';
+import * as rendering from '../src/render.js';
 import { main as render_main } from '../src/cli.js';
 import type { LyricBackend } from '../src/lyric_cloud.js';
 import { SAMPLE_RATE, tone } from '../src/dsp.js';
@@ -32,6 +33,8 @@ function directory(): string {
   return path;
 }
 afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllEnvs();
   for (const path of temporary.splice(0)) rmSync(path, { recursive: true, force: true });
 });
 const identity = () => ({ job_id: randomUUID(), version_id: randomUUID(), version_number: 1, brief_id: 'brief-001' });
@@ -294,7 +297,7 @@ describe('offline rendering and paid-call preflight', () => {
   });
   it.each([
     [30, 299.99, 0.49, 'Pass'], [29.49, 1, 0, 'Fail'], [30, 300, 0, 'Fail'],
-    [30, 1, 0.5, 'Fail'], [30, 1, null, 'Pending'], [30, NaN, 0, 'Fail'],
+    [30, 1, 0.5, 'Pass'], [30, 1, null, 'Pending'], [30, NaN, 0, 'Fail'],
   ] as const)('uses exact duration, elapsed and full-request cost gates', (duration, elapsed, cost, status) => {
     expect(gate(duration, elapsed, cost)).toBe(status);
   });
@@ -342,9 +345,24 @@ describe('offline rendering and paid-call preflight', () => {
   });
   it('rejects missing paid consent before creating an output directory', async () => {
     const output = directory();
-    await expect(render_main(['--azure', '--output', output])).rejects.toThrow('--evidence');
+    await expect(render_main(['--azure', '--output', output])).rejects.toThrow('credentials');
     expect(readdirSync(output)).toEqual([]);
     await expect(render_main(['--instrumental-only', '--max-cost-usd', '1', '--output', output]))
       .rejects.toThrow('require --azure');
+  });
+  it('renders explicitly selected Azure mode without pricing and ignores the deprecated dollar cap', async () => {
+    vi.stubEnv('SPEECH_REGION', 'test');
+    vi.stubEnv('SPEECH_KEY', '');
+    vi.stubEnv('SPEECH_ENDPOINT', 'https://test-speech.cognitiveservices.azure.com');
+    vi.stubEnv('SPEECH_MANAGED_IDENTITY_CLIENT_ID', '11111111-1111-1111-1111-111111111111');
+    vi.stubEnv('SPEECH_RESOURCE_ID', '/subscriptions/test/resourceGroups/test/providers/Microsoft.CognitiveServices/accounts/test-speech');
+    const render = vi.spyOn(rendering, 'render_brief').mockResolvedValue([]);
+    const notices = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const output = directory();
+    expect(await render_main(['--azure', '--max-cost-usd', 'not-a-budget', '--output', output])).toBe(0);
+    expect(render).toHaveBeenCalledTimes(3);
+    expect(render.mock.calls[0]?.[5]?.usd_per_million_characters).toBeNull();
+    expect(notices.mock.calls.flat().join('\n')).toContain('deprecated and ignored');
+    expect(await render_main(['--azure', '--output', output])).toBe(0);
   });
 });

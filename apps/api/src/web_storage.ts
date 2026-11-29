@@ -56,9 +56,11 @@ export interface JingleDiagnosticRecord {
   created_at: string;
   updated_at: string;
 }
-/** Exact USD totals; null limits mean the service has no configured default. */
+/** Informational USD estimates; incomplete totals are null and budgets are never enforced. */
 export interface BudgetBalance {
-  limit_usd: string | null; charged_usd: string; remaining_usd: string | null;
+  budget_enforced: false;
+  limit_usd: null; charged_usd: string | null; remaining_usd: null;
+  estimated_usage_usd: string | null; known_estimated_usage_usd: string; unknown_estimate_count: number;
 }
 /** Text budget totals, including lyric reservations and settled lyric actuals. */
 export interface TextBudgetBalance extends BudgetBalance {
@@ -80,7 +82,7 @@ export interface LyricReservationRecord {
   reservation_id: string;
   action: PaidLyricGenerationAction;
   owner: string | null;
-  reserved_usd: string;
+  reserved_usd: string | null;
   settlement_status: "pending" | "settled";
   actual_cost_usd: string | null;
   evidence_reference: string | null;
@@ -133,20 +135,20 @@ export interface OutputRecord {
 /** Paid-attempt evidence, including immutable reconciliation when available. */
 export interface AttemptRecord {
   attempt_id: string; run_id?: string; owner?: string; brief_ids: string[];
-  per_brief_estimates: Record<string, string>; estimated_cost_usd: string; submitted_characters: number;
+  per_brief_estimates: Record<string, string | null>; estimated_cost_usd: string | null; submitted_characters: number;
   status: string; evidence: Record<string, unknown>; actual_cost_usd: string | null; reconciliation_reference: string | null;
 }
 /** Recoverable render status and its owner-filtered outputs. */
 export interface RunRecord {
   run_id: string; mode: string; brief_ids: string[]; status: string; created_at: string;
-  outputs: OutputRecord[]; attempt?: { attempt_id: string; status: string; estimated_cost_usd: string; actual_cost_usd: string | null; reconciliation_reference: string | null; jingle_estimate?: JingleEstimate; jingle_ai_actual_cost_usd?: string | null };
+  outputs: OutputRecord[]; attempt?: { attempt_id: string; status: string; estimated_cost_usd: string | null; actual_cost_usd: string | null; reconciliation_reference: string | null; jingle?: boolean; jingle_estimate?: JingleEstimate | null; jingle_ai_actual_cost_usd?: string | null };
 }
-/** All monetary values are USD decimals; reservation serializes globally across owners. */
+/** Durable render claim and optional USD estimates; legacy budget input is ignored. */
 export interface PaidRunOptions {
   run_id: string; attempt_id: string; owner: string; brief_ids: string[];
-  per_brief_estimates: Record<string, string>; estimated_cost_usd: Decimal.Value; submitted_characters: number;
-  total_budget_usd: Decimal.Value; evidence: Record<string, unknown>; issuer?: string | null;
-  jingle_estimate?: JingleEstimate;
+  per_brief_estimates: Record<string, string | null>; estimated_cost_usd: Decimal.Value | null; submitted_characters: number;
+  total_budget_usd?: Decimal.Value; evidence: Record<string, unknown>; issuer?: string | null;
+  jingle?: boolean; jingle_estimate?: JingleEstimate | null;
 }
 /** First-submission-only human evaluation evidence. */
 export interface EvaluationOptions {
@@ -173,9 +175,9 @@ export interface ScoreReservationOptions {
   owner: string;
   logical_job_id: string;
   request_sha256: string;
-  cost: Decimal.Value;
-  cap: Decimal.Value;
-  total: Decimal.Value;
+  cost: Decimal.Value | null;
+  cap?: Decimal.Value;
+  total?: Decimal.Value;
 }
 
 /** Stable JSON for idempotent requests; rejects non-finite numbers instead of replacing them with null. */
@@ -251,7 +253,7 @@ export class WebStorage {
       CREATE TABLE IF NOT EXISTS paid_attempts (
         attempt_id TEXT PRIMARY KEY, run_id TEXT NOT NULL UNIQUE REFERENCES runs(run_id),
         owner TEXT NOT NULL, brief_ids_json TEXT NOT NULL, per_brief_estimates_json TEXT NOT NULL,
-        estimated_cost_usd TEXT NOT NULL, submitted_characters INTEGER NOT NULL,
+        estimated_cost_usd TEXT, submitted_characters INTEGER NOT NULL,
         status TEXT NOT NULL, evidence_json TEXT NOT NULL, created_at TEXT NOT NULL,
         actual_cost_usd TEXT, reconciliation_reference TEXT, reconciled_at TEXT);
       CREATE TABLE IF NOT EXISTS outputs (
@@ -276,8 +278,51 @@ export class WebStorage {
     await WebStorage._create_lyric_schema(connection);
     await WebStorage._create_lyric_budget_schema(connection);
     await WebStorage._create_budget_schema(connection);
+    await WebStorage._create_usage_schema(connection);
     await WebStorage._create_jingle_diagnostic_schema(connection);
     await create_preview_schema(connection);
+  }
+
+  /** Preserves historical rows and constraints while allowing unknown estimated costs. */
+  static async _create_usage_schema(connection: Connection): Promise<void> {
+    for (const [table, column, children] of [
+      ["paid_attempts", "estimated_cost_usd", []],
+      ["lyric_reservations", "reserved_usd", ["lyric_reservation_events"]],
+      ["score_reservations", "reserved_usd", ["score_reconciliations"]],
+    ] as const) {
+      if (!(connection instanceof SqliteConnection)) {
+        if ((await connection.execute("SELECT column_name FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = ? AND column_name = ?", [table, column])).rows.length) {
+          await connection.execute(`ALTER TABLE ${table} ALTER COLUMN ${column} DROP NOT NULL`);
+        }
+        continue;
+      }
+      const columns = (await connection.execute(`PRAGMA table_info(${table})`)).rows;
+      if (!columns.some(row => row.name === column && row.notnull === 1)) continue;
+      const schema = String((await connection.execute("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?", [table])).rows[0]!.sql);
+      const indexes = (await connection.execute("SELECT sql FROM sqlite_master WHERE type = 'index' AND tbl_name = ? AND sql IS NOT NULL", [table])).rows;
+      const childSchemas = [];
+      for (const child of children) {
+        const sql = String((await connection.execute("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?", [child])).rows[0]!.sql);
+        const childIndexes = (await connection.execute("SELECT sql FROM sqlite_master WHERE type = 'index' AND tbl_name = ? AND sql IS NOT NULL", [child])).rows;
+        await connection.execute(`CREATE TEMP TABLE ${child}_usage_copy AS SELECT * FROM ${child}`);
+        await connection.execute(`DROP TABLE ${child}`);
+        childSchemas.push({ child, sql, indexes: childIndexes });
+      }
+      const replacement = `${table}_usage_new`;
+      await connection.execute(schema.replace(new RegExp(`CREATE TABLE\\s+["\`\\[]?${table}["\`\\]]?`, "i"), `CREATE TABLE ${replacement}`)
+        .replace(new RegExp(`${column}\\s+TEXT\\s+NOT NULL`, "i"), `${column} TEXT`));
+      const names = columns.map(row => `"${String(row.name)}"`).join(", ");
+      await connection.execute(`INSERT INTO ${replacement} (${names}) SELECT ${names} FROM ${table}`);
+      await connection.execute(`DROP TABLE ${table}`);
+      await connection.execute(`ALTER TABLE ${replacement} RENAME TO ${table}`);
+      for (const index of indexes) await connection.execute(String(index.sql));
+      for (const child of childSchemas) {
+        await connection.execute(child.sql);
+        await connection.execute(`INSERT INTO ${child.child} SELECT * FROM ${child.child}_usage_copy`);
+        await connection.execute(`DROP TABLE ${child.child}_usage_copy`);
+        for (const index of child.indexes) await connection.execute(String(index.sql));
+      }
+    }
   }
 
   /** Adds request lifecycle and administrator-only provider evidence storage. */
@@ -326,88 +371,82 @@ export class WebStorage {
     if (!amount.isFinite() || amount.isNegative()) throw new TypeError("Budget amounts must be finite nonnegative USD");
     return amount;
   }
-  private async effective_limit(c: Connection, scope: "text" | "speech" | "user", fallback: string | null, owner = ""): Promise<Decimal | null> {
-    const row = (await c.execute("SELECT limit_usd FROM budget_limits WHERE scope = ? AND owner = ?", [scope, owner])).rows[0];
-    const value = row ? String(row.limit_usd) : fallback;
-    return value === null ? null : this.budget_amount(value);
-  }
-  private balance(limit: Decimal | null, charged: Decimal): BudgetBalance {
-    return { limit_usd: limit?.toFixed() ?? null, charged_usd: charged.toFixed(),
-      remaining_usd: limit === null ? null : Money.max(0, limit.minus(charged)).toFixed() };
+  private balance(known: Decimal, unknown: number): BudgetBalance {
+    const total = unknown === 0 ? known.toFixed() : null;
+    return { budget_enforced: false, limit_usd: null, remaining_usd: null, charged_usd: total,
+      estimated_usage_usd: total, known_estimated_usage_usd: known.toFixed(), unknown_estimate_count: unknown };
   }
   private async speech_usage(c: Connection, owner?: string) {
     const rows = (await c.execute(`SELECT * FROM paid_attempts${owner === undefined ? "" : " WHERE owner = ?"}`, owner === undefined ? [] : [owner])).rows;
-    let charged = new Money(0), actual = new Money(0), ai_actual = new Money(0), pending = 0;
+    let charged = new Money(0), actual = new Money(0), ai_actual = new Money(0), pending = 0, unknown = 0;
     for (const row of rows) {
       const evidence = JSON.parse(String(row.evidence_json)) as Record<string, unknown>;
-      const estimate = this.budget_amount(String(row.estimated_cost_usd));
+      const estimate = row.estimated_cost_usd === null ? null : this.budget_amount(String(row.estimated_cost_usd));
       const reconciled = row.status === "reconciled";
-      const cost = reconciled ? this.budget_amount(String(row.actual_cost_usd)) : estimate;
-      charged = charged.plus(evidence.jingle_estimate ? Money.max(cost, estimate) : cost);
-      if (reconciled) actual = actual.plus(cost);
+      if (estimate === null) unknown++;
+      else charged = charged.plus(estimate);
+      if (reconciled) actual = actual.plus(this.budget_amount(String(row.actual_cost_usd)));
       else pending++;
       if (typeof evidence.jingle_ai_actual_cost_usd === "string") ai_actual = ai_actual.plus(this.budget_amount(evidence.jingle_ai_actual_cost_usd));
     }
-    return { charged, actual, ai_actual, pending };
+    return { charged, actual, ai_actual, pending, unknown };
   }
   private async text_budget_totals(c: Connection, owner?: string) {
     const predicate = owner === undefined ? "" : " WHERE owner = ?";
     const parameters = owner === undefined ? [] : [owner];
-    let charged = new Money(0), lyric_reserved = new Money(0), lyric_actual = new Money(0), unattributed = new Money(0);
+    let charged = new Money(0), lyric_reserved = new Money(0), lyric_actual = new Money(0), unattributed = new Money(0), unknown = 0;
     for (const row of (await c.execute(
       `SELECT owner, reserved_usd, settlement_status, actual_cost_usd FROM lyric_reservations${predicate}`,
       parameters,
     )).rows) {
-      const reserved = this.budget_amount(String(row.reserved_usd));
-      if (reserved.lte(0)) throw new Error("Invalid lyric budget reservation");
+      const reserved = row.reserved_usd === null ? null : this.budget_amount(String(row.reserved_usd));
+      if (reserved?.lte(0)) throw new Error("Invalid lyric budget reservation");
       const status = String(row.settlement_status);
-      let effective: Decimal;
       if (status === "pending") {
         if (row.actual_cost_usd !== null) throw new Error("Pending lyric reservation has an actual cost");
-        lyric_reserved = lyric_reserved.plus(reserved);
-        effective = reserved;
+        if (reserved !== null) lyric_reserved = lyric_reserved.plus(reserved);
       } else if (status === "settled") {
         if (row.actual_cost_usd === null) throw new Error("Settled lyric reservation has no actual cost");
-        effective = this.budget_amount(String(row.actual_cost_usd));
-        lyric_actual = lyric_actual.plus(effective);
+        lyric_actual = lyric_actual.plus(this.budget_amount(String(row.actual_cost_usd)));
       } else {
         throw new Error("Lyric reservation has an invalid settlement status");
       }
-      charged = charged.plus(effective);
-      if (row.owner === null) unattributed = unattributed.plus(effective);
+      if (reserved === null) unknown++;
+      else {
+        charged = charged.plus(reserved);
+        if (row.owner === null) unattributed = unattributed.plus(reserved);
+      }
     }
     for (const row of (await c.execute(
       `SELECT reserved_usd FROM score_reservations${owner === undefined ? "" : " WHERE owner = ?"}`,
       parameters,
     )).rows) {
-      const amount = this.budget_amount(String(row.reserved_usd));
-      if (amount.lte(0)) throw new Error("Invalid score budget reservation");
-      charged = charged.plus(amount);
+      if (row.reserved_usd === null) unknown++;
+      else {
+        const amount = this.budget_amount(String(row.reserved_usd));
+        if (amount.lte(0)) throw new Error("Invalid score budget reservation");
+        charged = charged.plus(amount);
+      }
     }
-    return { charged, lyric_reserved, lyric_actual, unattributed };
+    return { charged, lyric_reserved, lyric_actual, unattributed, unknown };
   }
   private async user_budget(c: Connection, owner: string): Promise<TextBudgetBalance> {
     const text = await this.text_budget_totals(c, owner);
-    const charged = text.charged.plus((await this.speech_usage(c, owner)).charged);
+    const speech = await this.speech_usage(c, owner);
+    const charged = text.charged.plus(speech.charged);
     return {
-      ...this.balance(await this.effective_limit(c, "user", "5", owner), charged),
+      ...this.balance(charged, text.unknown + speech.unknown),
       lyric_reserved_usd: text.lyric_reserved.toFixed(),
       lyric_actual_usd: text.lyric_actual.toFixed(),
     };
   }
-  private async check_user_budget(c: Connection, owner: string, cost: Decimal): Promise<void> {
-    const budget = await this.user_budget(c, owner);
-    if (new Money(budget.charged_usd).plus(cost).gt(budget.limit_usd!)) {
-      throw new StorageConflict("Your lifetime budget is exhausted. Contact an administrator to adjust your allowance.");
-    }
-  }
-  /** Returns only the caller's lifetime allowance; existing attributable history counts. */
+  /** Returns owner-scoped informational usage, independent of legacy allowance overrides. */
   async get_user_budget(owner: string): Promise<TextBudgetBalance> {
     return this.write(c => this.user_budget(c, owner));
   }
-  /** Preflights the complete jingle; individual stages must still reserve atomically. */
-  async check_user_jingle_budget(owner: string, cost: Decimal): Promise<void> {
-    await this.write(c => this.check_user_budget(c, owner, this.budget_amount(cost)));
+  /** Legacy compatibility validation only; never enforces a user spending limit. */
+  async check_user_jingle_budget(_owner: string, cost: Decimal): Promise<void> {
+    this.budget_amount(cost);
   }
   /** Rechecks current administrator access before exposing shared and per-user totals. */
   async budgets_as_admin(issuer: string, subject: string, defaults: BudgetDefaults): Promise<BudgetOverview> {
@@ -420,11 +459,11 @@ export class WebStorage {
       }
       return {
         text: {
-          ...this.balance(await this.effective_limit(c, "text", defaults.text), text.charged),
+          ...this.balance(text.charged, text.unknown),
           lyric_reserved_usd: text.lyric_reserved.toFixed(),
           lyric_actual_usd: text.lyric_actual.toFixed(),
         },
-        speech: this.balance(await this.effective_limit(c, "speech", defaults.speech), speech.charged),
+        speech: this.balance(speech.charged, speech.unknown),
         actuals: { speech_usd: speech.actual.toFixed(), ai_usd: speech.ai_actual.toFixed(), unreconciled_speech_attempts: speech.pending },
         unattributed_text_usd: text.unattributed.toFixed(),
         lyric_reservations: await this.lyric_reservation_records(c),
@@ -563,7 +602,7 @@ export class WebStorage {
     await connection.executescript(`
       CREATE TABLE IF NOT EXISTS lyric_reservations (
         reservation_id TEXT PRIMARY KEY, action TEXT NOT NULL CHECK (action IN ('discuss','write','options')),
-        reserved_usd TEXT NOT NULL, created_at TEXT NOT NULL,
+        reserved_usd TEXT, created_at TEXT NOT NULL,
         settlement_status TEXT NOT NULL DEFAULT 'pending' CHECK (settlement_status IN ('pending','settled')),
         actual_cost_usd TEXT, evidence_reference TEXT, settled_by_issuer TEXT, settled_by_subject TEXT, settled_at TEXT);
       CREATE TABLE IF NOT EXISTS lyric_reservation_events (
@@ -579,7 +618,7 @@ export class WebStorage {
       CREATE TABLE IF NOT EXISTS score_reservations (
         reservation_id TEXT PRIMARY KEY, owner TEXT NOT NULL,
         action TEXT NOT NULL CHECK (action = 'compose'), logical_job_id TEXT NOT NULL,
-        request_sha256 TEXT NOT NULL, reserved_usd TEXT NOT NULL,
+        request_sha256 TEXT NOT NULL, reserved_usd TEXT,
         status TEXT NOT NULL CHECK (status IN ('submitted','committed','outcome_unknown','failed')),
         score_json TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
         provider_json TEXT, attempt_count INTEGER NOT NULL DEFAULT 1,
@@ -650,36 +689,25 @@ export class WebStorage {
     });
   }
 
-  /** Commits the full upper bound before provider calls; no attempt is automatically refunded. */
-  async reserve_lyric_action(action: PaidLyricGenerationAction, cost: Decimal, cap: Decimal, total: Decimal, owner: string | null = null): Promise<void> {
-    if (!cost.isFinite() || cost.lte(0)) throw new TypeError("Text reservation must be finite positive USD");
-    if (cost.gt(cap)) throw new StorageConflict('This text action exceeds the per-action spending limit.');
+  /** Records an optional estimate before provider calls, without enforcing spend. */
+  async reserve_lyric_action(action: PaidLyricGenerationAction, cost: Decimal | null, _cap: Decimal | null, _total: Decimal | null, owner: string | null = null): Promise<void> {
+    if (cost !== null && (!cost.isFinite() || cost.lte(0))) throw new TypeError("Text estimate must be finite positive USD");
     await this.write(async c => {
-      const projected = (await this.reserved_text_cost(c)).plus(cost);
-      if (projected.gt((await this.effective_limit(c, "text", total.toFixed()))!)) throw new StorageConflict('The shared chat, lyrics, and compose budget is exhausted.');
-      if (owner !== null) await this.check_user_budget(c, owner, cost);
       await c.execute('INSERT INTO lyric_reservations (reservation_id, action, reserved_usd, created_at, owner) VALUES (?, ?, ?, ?, ?)',
-        [randomUUID(), action, cost.toFixed(), new Date().toISOString(), owner]);
+        [randomUUID(), action, cost?.toFixed() ?? null, new Date().toISOString(), owner]);
     });
   }
-  private async reserved_text_cost(c: Connection, owner?: string): Promise<Decimal> {
-    return (await this.text_budget_totals(c, owner)).charged;
+  /** Legacy compatibility validation only; never enforces a text spending limit. */
+  async check_jingle_text_budget(cost: Decimal, _total: Decimal): Promise<void> {
+    this.budget_amount(cost);
   }
-  /** Checks the full jingle quote before the first billable text call. Individual reservations still enforce the cap atomically. */
-  async check_jingle_text_budget(cost: Decimal, total: Decimal): Promise<void> {
-    await this.read(async c => {
-      if ((await this.reserved_text_cost(c)).plus(cost).gt((await this.effective_limit(c, "text", total.toFixed()))!)) {
-        throw new StorageConflict("The shared AI generation budget is exhausted.");
-      }
-    });
-  }
-  /** Atomically reserves one compose call and claims its unique owner/job key before provider submission. */
+  /** Claims the unique owner/job key and records an optional estimate before provider submission. */
   async claim_score_compose(options: ScoreReservationOptions): Promise<ScoreReservationClaim> {
-    const cost = new Money(options.cost), cap = new Money(options.cap), total = new Money(options.total);
+    const cost = options.cost === null ? null : new Money(options.cost);
     if (!options.owner.trim() || !options.logical_job_id.trim() || !/^[a-f0-9]{64}$/.test(options.request_sha256)) {
       throw new TypeError("Score reservation identity is invalid");
     }
-    if (!cost.isFinite() || cost.lte(0) || !cap.isFinite() || cap.lte(0) || !total.isFinite() || total.lte(0)) {
+    if (cost !== null && (!cost.isFinite() || cost.lte(0))) {
       throw new TypeError("Score reservation costs must be finite positive USD amounts");
     }
     return this.write(async c => {
@@ -699,17 +727,11 @@ export class WebStorage {
           "SELECT 1 FROM score_reconciliations WHERE reservation_id = ? AND attempt_number = ?",
           [existing.reservation_id, attempt_count],
         )).rows.length) {
-          if (cost.gt(cap)) throw new StorageConflict("This score action exceeds the per-action spending limit.");
-          const reserved = new Money(String(existing.reserved_usd));
-          if (!reserved.isFinite() || reserved.lte(0)) throw new Error("Invalid score budget reservation");
-          const ceiling = Money.max(reserved, cost);
-          if ((await this.reserved_text_cost(c)).plus(ceiling.minus(reserved)).gt((await this.effective_limit(c, "text", total.toFixed()))!)) {
-            throw new StorageConflict("The shared chat, lyrics, and compose budget is exhausted.");
-          }
-          await this.check_user_budget(c, options.owner, ceiling.minus(reserved));
+          const reserved = existing.reserved_usd === null ? null : this.budget_amount(String(existing.reserved_usd));
+          const ceiling = reserved === null || cost === null ? null : Money.max(reserved, cost);
           await c.execute(
             "UPDATE score_reservations SET status = 'submitted', score_json = NULL, provider_json = NULL, reserved_usd = ?, attempt_count = attempt_count + 1, updated_at = ? WHERE reservation_id = ? AND status = 'failed'",
-            [ceiling.toFixed(), new Date().toISOString(), existing.reservation_id],
+            [ceiling?.toFixed() ?? null, new Date().toISOString(), existing.reservation_id],
           );
           return {
             reservation_id: String(existing.reservation_id), status: "submitted", score_json: null,
@@ -724,14 +746,10 @@ export class WebStorage {
         };
       }
 
-      if (cost.gt(cap)) throw new StorageConflict("This score action exceeds the per-action spending limit.");
-      const projected = await this.reserved_text_cost(c);
-      if (projected.plus(cost).gt((await this.effective_limit(c, "text", total.toFixed()))!)) throw new StorageConflict("The shared chat, lyrics, and compose budget is exhausted.");
-      await this.check_user_budget(c, options.owner, cost);
       const reservation_id = randomUUID(), now = new Date().toISOString();
       await c.execute(
         "INSERT INTO score_reservations (reservation_id, owner, action, logical_job_id, request_sha256, reserved_usd, status, score_json, created_at, updated_at, provider_json, attempt_count) VALUES (?, ?, 'compose', ?, ?, ?, 'submitted', NULL, ?, ?, NULL, 1)",
-        [reservation_id, options.owner, options.logical_job_id, options.request_sha256, cost.toFixed(), now, now],
+        [reservation_id, options.owner, options.logical_job_id, options.request_sha256, cost?.toFixed() ?? null, now, now],
       );
       return { reservation_id, status: "submitted", score_json: null, provider_json: null, attempt_count: 1, claimed: true };
     });
@@ -938,7 +956,7 @@ export class WebStorage {
         reservation_id: String(row.reservation_id),
         action,
         owner,
-        reserved_usd: String(row.reserved_usd),
+        reserved_usd: row.reserved_usd === null ? null : String(row.reserved_usd),
         settlement_status,
         actual_cost_usd,
         evidence_reference,
@@ -1197,43 +1215,29 @@ export class WebStorage {
   async has_unreconciled_paid_attempt(): Promise<boolean> {
     return this.read(async c => (await c.execute("SELECT 1 FROM paid_attempts WHERE status != 'reconciled' LIMIT 1")).rows.length !== 0);
   }
-  private async check_speech_budget(c: Connection, estimate: Decimal, budget: Decimal, jingle: boolean): Promise<void> {
-    let spent = new Money(0);
-    for (const row of (await c.execute("SELECT status, estimated_cost_usd, actual_cost_usd, evidence_json FROM paid_attempts")).rows) {
-      const is_jingle = Boolean(JSON.parse(String(row.evidence_json)).jingle_estimate);
-      if (row.status !== "reconciled" && !(jingle && is_jingle && row.status === "awaiting_reconciliation")) {
-        throw new StorageConflict("A prior paid attempt needs reconciliation");
-      }
-      const cost = new Money(String(row.status === "reconciled" ? row.actual_cost_usd : row.estimated_cost_usd));
-      if (!cost.isFinite() || cost.isNegative()) throw new StorageConflict("Paid ledger contains an invalid cost");
-      // Entering billing evidence does not let a workspace user free reserved spend.
-      spent = spent.plus(is_jingle ? Money.max(cost, String(row.estimated_cost_usd)) : cost);
-    }
-    if (spent.plus(estimate).gt((await this.effective_limit(c, "speech", budget.toFixed()))!)) throw new StorageConflict("Cumulative Speech budget would be exceeded");
+  /** Legacy compatibility validation only; unrelated history does not block new attempts. */
+  async check_jingle_speech_budget(estimate: Decimal, _budget: Decimal): Promise<void> {
+    this.budget_amount(estimate);
   }
-  /** Estimates of completed jingle voice calls remain reserved until reconciled; uncertain calls still block spending. */
-  async check_jingle_speech_budget(estimate: Decimal, budget: Decimal): Promise<void> {
-    await this.read(c => this.check_speech_budget(c, estimate, budget, true));
-  }
-  /** Atomically reserves the cumulative budget before any provider submission. */
+  /** Records a unique durable render attempt before provider submission, without spending caps. */
   async reserve_paid_run(options: PaidRunOptions): Promise<void> {
     const o = options;
-    const estimate = new Money(o.estimated_cost_usd);
-    const budget = new Money(o.total_budget_usd);
-    if (!estimate.isFinite() || estimate.isNegative() || !budget.isFinite() || budget.isNegative()) throw new TypeError("Costs must be finite nonnegative USD amounts");
+    const estimate = o.estimated_cost_usd === null ? null : this.budget_amount(o.estimated_cost_usd);
     await this.write(async c => {
-      const jingle = o.jingle_estimate !== undefined;
+      const jingle = o.jingle === true || o.jingle_estimate != null;
       if (o.issuer != null && !(await c.execute(
         `SELECT 1 FROM application_users WHERE issuer = ? AND subject = ? AND enabled = 1${jingle ? "" : " AND paid_speech = 1"}`,
         [o.issuer, o.owner],
       )).rows.length) throw new StorageAccessDenied(jingle ? "Application access denied" : "Paid Speech access is not enabled");
-      await this.check_speech_budget(c, estimate, budget, jingle);
-      await this.check_user_budget(c, o.owner, estimate);
+      if ((await c.execute("SELECT 1 FROM runs WHERE run_id = ?", [o.run_id])).rows.length ||
+          (await c.execute("SELECT 1 FROM paid_attempts WHERE attempt_id = ?", [o.attempt_id])).rows.length) {
+        throw new StorageConflict("This render attempt has already been claimed");
+      }
       const now = new Date().toISOString();
       await c.execute("INSERT INTO runs VALUES (?, ?, ?, ?, ?, ?)", [o.run_id, o.owner, "azure", canonical_json(o.brief_ids), "rendering", now]);
       await c.execute(`INSERT INTO paid_attempts (attempt_id, run_id, owner, brief_ids_json, per_brief_estimates_json, estimated_cost_usd, submitted_characters, status, evidence_json, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, [o.attempt_id, o.run_id, o.owner, canonical_json(o.brief_ids), canonical_json(o.per_brief_estimates), estimate.toString(), o.submitted_characters, "reserved", canonical_json({
-          ...o.evidence, ...(o.jingle_estimate ? { jingle_estimate: o.jingle_estimate } : {}),
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, [o.attempt_id, o.run_id, o.owner, canonical_json(o.brief_ids), canonical_json(o.per_brief_estimates), estimate?.toString() ?? null, o.submitted_characters, "reserved", canonical_json({
+          ...o.evidence, ...(jingle ? { jingle: true, jingle_estimate: o.jingle_estimate ?? null } : {}),
         }), now]);
     });
   }
@@ -1323,11 +1327,11 @@ export class WebStorage {
     if (!pair) return null;
     const { row, attempt } = pair;
     const evidence = attempt ? JSON.parse(String(attempt.evidence_json)) as {
-      jingle_estimate?: JingleEstimate; jingle_ai_actual_cost_usd?: string;
+      jingle?: boolean; jingle_estimate?: JingleEstimate | null; jingle_ai_actual_cost_usd?: string;
     } : null;
     return { run_id: String(row.run_id), mode: String(row.mode), brief_ids: JSON.parse(String(row.brief_ids_json)) as string[], status: String(row.status), created_at: String(row.created_at), outputs: (await this.list_outputs(owner)).filter(o => o.run_id === run_id),
-      ...(attempt ? { attempt: { attempt_id: String(attempt.attempt_id), status: String(attempt.status), estimated_cost_usd: String(attempt.estimated_cost_usd), actual_cost_usd: attempt.actual_cost_usd as string | null, reconciliation_reference: attempt.reconciliation_reference as string | null,
-        ...(evidence?.jingle_estimate ? { jingle_estimate: evidence.jingle_estimate, jingle_ai_actual_cost_usd: evidence.jingle_ai_actual_cost_usd ?? null } : {}),
+      ...(attempt ? { attempt: { attempt_id: String(attempt.attempt_id), status: String(attempt.status), estimated_cost_usd: attempt.estimated_cost_usd === null ? null : String(attempt.estimated_cost_usd), actual_cost_usd: attempt.actual_cost_usd as string | null, reconciliation_reference: attempt.reconciliation_reference as string | null,
+        ...(evidence?.jingle || evidence?.jingle_estimate ? { jingle: true, jingle_estimate: evidence.jingle_estimate ?? null, jingle_ai_actual_cost_usd: evidence.jingle_ai_actual_cost_usd ?? null } : {}),
       } } : {}) };
   }
   /** Lists recoverable runs newest first without exposing other owners. */
@@ -1356,20 +1360,22 @@ export class WebStorage {
       const row = (await c.execute("SELECT * FROM paid_attempts WHERE attempt_id = ? AND owner = ?", [o.attempt_id, o.owner])).rows[0];
       if (!row) throw new StorageNotFound("Paid attempt was not found");
       const evidence = JSON.parse(String(row.evidence_json)) as Record<string, unknown>;
-      if (ai_actual && !evidence.jingle_estimate) throw new StorageConflict("AI billing is only recorded for AI jingle runs");
+      if (ai_actual && !evidence.jingle && !evidence.jingle_estimate) throw new StorageConflict("AI billing is only recorded for AI jingle runs");
       if (ai_actual) {
         evidence.jingle_ai_actual_cost_usd = ai_actual.toString();
         evidence.jingle_ai_reconciliation_reference = o.evidence_reference;
       }
       if (!["reserved", "submitted", "awaiting_reconciliation", "failed_or_unknown"].includes(String(row.status))) throw new StorageConflict("Paid attempt is not ready for reconciliation");
       await c.execute("UPDATE paid_attempts SET status = 'reconciled', actual_cost_usd = ?, reconciliation_reference = ?, reconciled_at = ?, evidence_json = ? WHERE attempt_id = ?", [actual.toString(), o.evidence_reference, new Date().toISOString(), canonical_json(evidence), o.attempt_id]);
-      const estimates = JSON.parse(String(row.per_brief_estimates_json)) as Record<string, string>;
+      const estimates = JSON.parse(String(row.per_brief_estimates_json)) as Record<string, string | null>;
       for (const output of (await c.execute("SELECT output_id, brief_id, manifest_json FROM outputs WHERE run_id = ?", [row.run_id!])).rows) {
         const manifest = JSON.parse(String(output.manifest_json)) as Manifest;
         if (!manifest.azure_usage) throw new TypeError("Paid output requires azure_usage");
-        const allocated = actual.mul(estimates[String(output.brief_id)]!).div(String(row.estimated_cost_usd)).div(2);
-        if (!allocated.isFinite()) throw new TypeError("Cannot allocate a zero estimated cost");
-        Object.assign(manifest.azure_usage, { billing_reconciled: true, actual_allocated_cost_usd: allocated.toString(), reconciliation_reference: o.evidence_reference, reconciliation_basis: "Actual batch meter allocated by estimated brief cost, then 50/50 across paired outputs" });
+        const brief_estimate = estimates[String(output.brief_id)];
+        const allocatable = row.estimated_cost_usd != null && new Money(String(row.estimated_cost_usd)).gt(0) && brief_estimate != null;
+        const allocated = allocatable ? actual.mul(brief_estimate).div(String(row.estimated_cost_usd)).div(2) : null;
+        if (allocated !== null && !allocated.isFinite()) throw new TypeError("Cannot allocate invalid estimated cost");
+        Object.assign(manifest.azure_usage, { billing_reconciled: true, actual_allocated_cost_usd: allocated?.toString() ?? null, reconciliation_reference: o.evidence_reference, reconciliation_basis: allocated === null ? "Actual recorded at attempt level; estimate unavailable for output allocation" : "Actual batch meter allocated by estimated brief cost, then 50/50 across paired outputs" });
         await c.execute("UPDATE outputs SET manifest_json = ? WHERE output_id = ?", [canonical_json(manifest), output.output_id!]);
       }
     });
@@ -1380,7 +1386,7 @@ export class WebStorage {
   private attempt(row: Row, include_identity = true): AttemptRecord {
     return { attempt_id: String(row.attempt_id), ...(include_identity && row.run_id !== undefined ? { run_id: String(row.run_id) } : {}), ...(include_identity && row.owner !== undefined ? { owner: String(row.owner) } : {}),
       brief_ids: JSON.parse(String(row.brief_ids_json)) as string[], per_brief_estimates: JSON.parse(String(row.per_brief_estimates_json)) as Record<string, string>,
-      estimated_cost_usd: String(row.estimated_cost_usd), submitted_characters: Number(row.submitted_characters), status: String(row.status),
+      estimated_cost_usd: row.estimated_cost_usd === null ? null : String(row.estimated_cost_usd), submitted_characters: Number(row.submitted_characters), status: String(row.status),
       evidence: JSON.parse(String(row.evidence_json)) as Record<string, unknown>, actual_cost_usd: row.actual_cost_usd as string | null, reconciliation_reference: row.reconciliation_reference as string | null };
   }
   /** Returns owned usage evidence, or null without revealing another owner's attempt. */

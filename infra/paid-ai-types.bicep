@@ -1,22 +1,17 @@
 @export()
 @sealed()
-@description('Speech rate evidence and spending limits.')
+@description('Optional informational Speech pricing; legacy caps are accepted but ignored.')
 type SpeechSettings = {
-  @minLength(1)
-  usdPerMillionCharacters: string
-  @minLength(1)
-  rateSource: string
-  @minLength(1)
-  rateCheckedOn: string
-  @minLength(1)
-  perRunCapUsd: string
-  @minLength(1)
-  totalBudgetUsd: string
+  usdPerMillionCharacters: string?
+  rateSource: string?
+  rateCheckedOn: string?
+  perRunCapUsd: string?
+  totalBudgetUsd: string?
 }
 
 @export()
 @sealed()
-@description('Approved metered Foundry model deployment and spending limits.')
+@description('Approved Foundry deployment with optional price estimates; legacy caps are ignored.')
 type LyricSettings = {
   @minLength(1)
   modelName: string
@@ -25,12 +20,8 @@ type LyricSettings = {
   modelSku: 'Standard' | 'GlobalStandard' | 'DataZoneStandard'
   @minValue(1)
   modelCapacity: int
-  @minLength(1)
-  modelCallMaxUsd: string
-  @minLength(1)
-  safetyCallMaxUsd: string
-  @minLength(1)
-  perActionCapUsd: string
-  @minLength(1)
-  totalBudgetUsd: string
+  modelCallMaxUsd: string?
+  safetyCallMaxUsd: string?
+  perActionCapUsd: string?
+  totalBudgetUsd: string?
 }

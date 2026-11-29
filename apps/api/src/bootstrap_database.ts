@@ -406,6 +406,7 @@ export async function upgrade_postgres_store(
       await WebStorage._create_lyric_budget_schema(c);
     }
     await WebStorage._create_budget_schema(c);
+    await WebStorage._create_usage_schema(c);
   });
   await validate_postgres_store(database_url);
 }

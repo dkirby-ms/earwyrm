@@ -237,13 +237,15 @@ describe('same-origin Express API', () => {
     expect(JSON.stringify(logs.mock.calls)).not.toContain('private-marker');
   });
 
-  it('exposes own budgets and restricts persistent budget administration to enabled administrators', async () => {
+  it('exposes informational usage and explicitly retires budget administration behind authorization', async () => {
     const { app, store, access_token } = await fixture({ environ: lyric_limits });
     const auth = { type: 'bearer' as const };
     expect((await request(app).get('/api/budget')).status).toBe(401);
     const other = await token('user-b');
     expect((await request(app).get('/api/budget').auth(other, auth)).body).toEqual({
-      limit_usd: '5', charged_usd: '0', remaining_usd: '5', lyric_reserved_usd: '0', lyric_actual_usd: '0',
+      budget_enforced: false, limit_usd: null, charged_usd: '0', remaining_usd: null,
+      estimated_usage_usd: '0', known_estimated_usage_usd: '0', unknown_estimate_count: 0,
+      lyric_reserved_usd: '0', lyric_actual_usd: '0',
     });
     expect((await request(app).get('/api/admin/budgets').auth(other, auth)).status).toBe(403);
     expect((await request(app).put('/api/admin/budgets').auth(other, auth).send({ scope: 'text', limit_usd: '10' })).status).toBe(403);
@@ -253,15 +255,16 @@ describe('same-origin Express API', () => {
       { scope: 'speech', limit_usd: '1e2' },
       { scope: 'user', limit_usd: '10' }, { scope: 'text', limit_usd: 'Infinity' },
       { scope: 'text', limit_usd: '1', owner: 'user-b' }, { scope: 'user', owner: ' user-b', limit_usd: '1' },
-    ]) expect((await request(app).put('/api/admin/budgets').auth(access_token, auth).send(body)).status).toBe(422);
-    expect((await request(app).put('/api/admin/budgets').auth(access_token, auth).send({ scope: 'user', owner: 'missing', limit_usd: '10' })).status).toBe(404);
-    expect((await request(app).put('/api/admin/budgets').auth(access_token, auth).send({ scope: 'user', owner: 'user-b', limit_usd: '0' })).status).toBe(200);
-    expect((await request(app).get('/api/budget').auth(other, auth)).body.remaining_usd).toBe('0');
+    ]) expect((await request(app).put('/api/admin/budgets').auth(access_token, auth).send(body)).status).toBe(410);
+    const retired = await request(app).put('/api/admin/budgets').auth(access_token, auth).send({ scope: 'user', owner: 'user-b', limit_usd: '0' });
+    expect(retired.status).toBe(410);
+    expect(retired.body.detail).toContain('no spending cap is enforced');
+    expect((await request(app).get('/api/budget').auth(other, auth)).body.remaining_usd).toBeNull();
     const overview = await request(app).get('/api/admin/budgets').auth(access_token, auth);
     expect(overview.status).toBe(200);
-    expect(overview.body.text.limit_usd).toBe('5');
+    expect(overview.body.text.limit_usd).toBeNull();
     expect(overview.body.speech.limit_usd).toBeNull();
-    expect(overview.body.users.find((user: { subject: string }) => user.subject === 'user-b').limit_usd).toBe('0');
+    expect(overview.body.users.find((user: { subject: string }) => user.subject === 'user-b').limit_usd).toBeNull();
     await store.set_user(issuer, 'user-a', { enabled: true, admin: false, paid_speech: true });
     expect((await request(app).put('/api/admin/budgets').auth(access_token, auth).send({ scope: 'text', limit_usd: '10' })).status).toBe(403);
   });
@@ -318,21 +321,21 @@ describe('same-origin Express API', () => {
     expect(refreshed.body.text).toMatchObject({ charged_usd: '0.62', lyric_reserved_usd: '0.62', lyric_actual_usd: '0' });
   });
 
-  it.each([['1e2', '100'], ['.5', '0.5']])('normalizes existing Speech budget default %s for administration', async (value, expected) => {
+  it.each(['1e2', '.5'])('ignores existing Speech budget default %s for reporting', async value => {
     const { app, access_token } = await fixture({ environ: { ...lyric_limits, SPEECH_TOTAL_BUDGET_USD: value } });
     const response = await request(app).get('/api/admin/budgets').auth(access_token, { type: 'bearer' });
     expect(response.status).toBe(200);
-    expect(response.body.speech).toEqual({ limit_usd: expected, charged_usd: '0', remaining_usd: expected });
+    expect(response.body.speech).toMatchObject({ budget_enforced: false, limit_usd: null, charged_usd: '0', remaining_usd: null });
   });
 
-  it('reports malformed Speech budget defaults as configuration failures', async () => {
+  it('ignores malformed deprecated Speech caps for reporting', async () => {
     const { app, access_token } = await fixture({ environ: { ...lyric_limits, SPEECH_TOTAL_BUDGET_USD: 'Infinity' } });
     const response = await request(app).get('/api/admin/budgets').auth(access_token, { type: 'bearer' });
-    expect(response.status).toBe(503);
-    expect(response.body.detail).toBe('Budget configuration is invalid');
+    expect(response.status).toBe(200);
+    expect(response.body.speech.limit_usd).toBeNull();
   });
 
-  it('rejects a jingle above its lifetime allowance before any paid text call', async () => {
+  it('ignores a zero lifetime allowance while preserving invalid direction checks', async () => {
     const root = root_dir();
     const generate = vi.fn<LyricBackend['generate']>();
     const { app, store, access_token } = await fixture({ data_dir: root,
@@ -344,10 +347,10 @@ describe('same-origin Express API', () => {
     });
     await store.set_budget_as_admin(issuer, 'user-a', 'user', 'user-a', '0');
     const response = await request(app).post('/api/jingles').auth(access_token, { type: 'bearer' }).send({ description: 'A bike shop jingle' });
-    expect(response.status).toBe(409);
-    expect(response.body.detail).toContain('lifetime budget');
+    expect(response.status).toBe(422);
+    expect(response.body.detail).not.toContain('budget');
     expect(generate).not.toHaveBeenCalled();
-    expect((await store.get_user_budget('user-a')).charged_usd).toBe('0');
+    expect((await store.get_user_budget('user-a')).charged_usd).toBe('0.102');
   });
 
   const custom_details = {
@@ -1193,7 +1196,7 @@ describe('same-origin Express API', () => {
 });
 
 describe('guarded paid text ledger', () => {
-  it('reserves atomically and keeps failed attempts charged across app instances', async () => {
+  it('records estimates without blocking unrelated work across app instances', async () => {
     const preflight = vi.fn(async () => { throw new CloudFailure('cloud_transport_failed'); });
     const backend: LyricBackend = { preflight, generate: vi.fn(), assess: vi.fn(), screen: vi.fn() };
     const environ = { ...auth_environment, ...lyric_limits, LYRIC_ENABLED: 'true', LYRIC_TOTAL_BUDGET_USD: '0.022', LYRIC_PER_ACTION_CAP_USD: '0.1' };
@@ -1203,15 +1206,13 @@ describe('guarded paid text ledger', () => {
     const selection = { brief_ids: ['brief-001'], confirm_paid_generation: true };
     const chat = { ...selection, action: 'discuss', messages: [{ role: 'user', content: 'Make it upbeat' }] };
     const oversized = await request(first.app).post('/api/lyrics/options').auth(first.access_token, { type: 'bearer' }).send(selection);
-    expect(oversized.status).toBe(409);
-    expect(oversized.body.detail).toContain('per-action');
-    expect(preflight).not.toHaveBeenCalled();
+    expect(oversized.status).toBe(200);
+    preflight.mockClear();
     const send = (target: typeof first) => request(target.app).post('/api/chat').auth(target.access_token, { type: 'bearer' }).send(chat);
     const responses = await Promise.all([send(first), send(second)]);
-    expect(responses.map(res => res.status).sort()).toEqual([409, 503]);
-    expect(responses.find(res => res.status === 409)?.body.detail).toContain('budget is exhausted');
-    expect(preflight).toHaveBeenCalledTimes(1);
-    expect((await send(second)).status).toBe(409);
+    expect(responses.map(res => res.status)).toEqual([503, 503]);
+    expect(preflight).toHaveBeenCalledTimes(2);
+    expect((await send(second)).status).toBe(503);
   });
 });
 
@@ -1279,7 +1280,7 @@ describe('one-page AI jingles', () => {
     }), expect.anything());
   });
 
-  it.each(['exact', 'suggested', 'recovered', 'risk_default', 'risk_disabled', 'risk_enabled'] as const)('quotes, renders, and records charges using the %s closing line', async closing => {
+  it.each(['exact', 'suggested', 'recovered', 'risk_default', 'risk_disabled', 'risk_enabled', 'unpriced'] as const)('quotes, renders, and records usage using the %s closing line', async closing => {
     const root = root_dir();
     const [brief, script] = load_inputs()[0]!;
     const cta = script.split(/(?<=[.!?])\s+/).at(-1)!;
@@ -1307,20 +1308,31 @@ describe('one-page AI jingles', () => {
       return { result_id: 'TEST', audio: new Float64Array(words.length * SAMPLE_RATE / 8).fill(0.1), words };
     });
     const renderer = vi.fn(render_brief);
+    const speech_config = speech_environment(root, { SPEECH_TOTAL_BUDGET_USD: '0', SPEECH_PER_RUN_CAP_USD: 'invalid' });
+    if (closing === 'unpriced') {
+      const metadata = JSON.parse(readFileSync(speech_config.SPEECH_EVIDENCE_PATH, 'utf8')) as Record<string, unknown>;
+      delete metadata.usd_per_million_characters;
+      writeFileSync(speech_config.SPEECH_EVIDENCE_PATH, JSON.stringify(metadata));
+    }
     const { app, store, access_token } = await fixture({
       data_dir: root,
       environ: {
-        ...speech_environment(root, { SPEECH_TOTAL_BUDGET_USD: '2' }), ...lyric_limits, LYRIC_ENABLED: 'true',
+        ...speech_config, ...lyric_limits, LYRIC_ENABLED: 'true',
+        LYRIC_MODEL_CALL_MAX_USD: closing === 'unpriced' ? undefined : lyric_limits.LYRIC_MODEL_CALL_MAX_USD,
+        LYRIC_SAFETY_CALL_MAX_USD: closing === 'unpriced' ? 'invalid' : lyric_limits.LYRIC_SAFETY_CALL_MAX_USD,
         EARWYRM_LYRICS_REQUIRE_HUMAN_REVIEW: closing === 'risk_enabled' ? 'true' : closing === 'risk_disabled' ? 'false' : undefined,
       },
       jingle_direction: direction, lyric_backend: backend, score_composer: { compose },
       render: renderer, speech_factory: () => ({ synthesize }),
     });
     const user = await token('user-b');
+    await store.set_budget_as_admin(issuer, 'user-a', 'user', 'user-b', '0');
     const description = `An upbeat ad for ${brief.name}, with tune ups.${closing !== 'suggested' ? ` End with "${cta}"` : ''}`;
     const quote = await request(app).get('/api/jingles').auth(user, { type: 'bearer' });
     expect(quote.status).toBe(200);
-    expect(quote.body).toEqual({ estimate: { model_and_safety_max_usd: '0.122', speech_max_usd: '0.4', total_max_usd: '0.522' }, unavailable_reason: null, runs: [] });
+    expect(quote.body).toEqual({ generation_available: true,
+      estimate: closing === 'unpriced' ? null : { model_and_safety_max_usd: '0.122', speech_max_usd: '0.4', total_max_usd: '0.522' },
+      unavailable_reason: null, estimate_unavailable_reason: closing === 'unpriced' ? expect.stringContaining('pricing') : null, runs: [] });
     expect(direction).not.toHaveBeenCalled();
     const progress_id = 'e661c36f-a646-41b6-a641-84b01be09dc8';
     const progress = `/api/jingles/${progress_id}/progress`;
@@ -1345,7 +1357,7 @@ describe('one-page AI jingles', () => {
       },
       current_stage_elapsed_ms: null,
       stage_diagnostics: {
-        brief: { summary: 'AI, Speech and user budget checks passed.' },
+        brief: { summary: 'AI and Speech readiness checks passed.' },
         lyrics: { summary: `${closing === 'recovered' ? 4 : 1} writing attempts; outcome: accepted.` },
         safety: { summary: 'Moderation and protected-material checks passed.' },
         score: { summary: 'Score received and committed; fitting notes to accepted lyrics.' },
@@ -1372,6 +1384,14 @@ describe('one-page AI jingles', () => {
     expect(run.body.attempt).toMatchObject({
       status: 'awaiting_reconciliation', actual_cost_usd: null, jingle_ai_actual_cost_usd: null, jingle_estimate: quote.body.estimate,
     });
+    if (closing === 'unpriced') {
+      expect(run.body.attempt.estimated_cost_usd).toBeNull();
+      expect(run.body.outputs.every((output: { azure_usage: { request_cost_usd: string | null } }) =>
+        output.azure_usage.request_cost_usd === null)).toBe(true);
+      expect(await store.get_user_budget('user-b')).toMatchObject({
+        estimated_usage_usd: null, known_estimated_usage_usd: '0', unknown_estimate_count: 3,
+      });
+    }
     const pending = await request(app).get('/api/jingles').auth(user, { type: 'bearer' });
     expect(pending.body.estimate).toEqual(quote.body.estimate);
     const other_owner = await request(app).get('/api/jingles').auth(access_token, { type: 'bearer' });
@@ -1384,6 +1404,10 @@ describe('one-page AI jingles', () => {
     expect(history.body.runs[0].attempt).toMatchObject({
       actual_cost_usd: '0.0004', jingle_ai_actual_cost_usd: '0.003',
     });
+    if (closing === 'unpriced') {
+      const evidence = await request(app).get(run.body.outputs[0].evidence_url).auth(user, { type: 'bearer' });
+      expect(evidence.body.manifest.azure_usage.actual_allocated_cost_usd).toBeNull();
+    }
   });
 
   it.each(['exhausted', 'refused', 'unknown', 'screened', 'score_unknown'] as const)('correlates jingle diagnostics for a %s request without retaining content', async scenario => {
@@ -1604,7 +1628,7 @@ describe('guarded paid score composition', () => {
     brief_ids: ['brief-001'], option_id, confirm_paid_generation: true,
   });
 
-  it('requires consent, an accepted matching option, and shared budget before the provider call', async () => {
+  it('requires consent and accepted matching options but ignores exhausted shared budgets', async () => {
     const root = root_dir();
     const score_composer = { compose: vi.fn(async (_input: unknown) => test_score) };
     const environ = { ...lyric_limits, LYRIC_ENABLED: 'true', LYRIC_TOTAL_BUDGET_USD: '0.01' };
@@ -1628,11 +1652,10 @@ describe('guarded paid score composition', () => {
       db.prepare('INSERT INTO lyric_reservations (reservation_id, action, reserved_usd, created_at) VALUES (?, ?, ?, ?)').run('prior', 'write', '0.01', new Date().toISOString());
     } finally { db.close(); }
     const exhausted = await post(body_for(accepted.option_id));
-    expect(exhausted.status).toBe(409);
-    expect(exhausted.body.detail).toContain('shared chat, lyrics, and compose budget');
-    expect(score_composer.compose).not.toHaveBeenCalled();
+    expect(exhausted.status).toBe(200);
+    expect(score_composer.compose).toHaveBeenCalledTimes(1);
     const verify = new DatabaseSync(store.database_path);
-    try { expect(verify.prepare('SELECT count(*) AS count FROM score_reservations').get()?.count).toBe(0); }
+    try { expect(verify.prepare('SELECT count(*) AS count FROM score_reservations').get()?.count).toBe(1); }
     finally { verify.close(); }
   });
 
@@ -1683,7 +1706,7 @@ describe('guarded paid score composition', () => {
     } finally { db.close(); }
   });
 
-  it('commits one score, replays the committed result, and charges later text actions to the shared budget', async () => {
+  it('commits one score, replays it, and allows later text actions regardless of totals', async () => {
     const root = root_dir();
     const score_composer = { compose: vi.fn(async (_input: unknown) => test_score) };
     const chat_advisor = { suggest: vi.fn(async () => ({ reply: 'unused', creative_direction: 'unused' })) };
@@ -1719,8 +1742,8 @@ describe('guarded paid score composition', () => {
       action: 'discuss', brief_ids: ['brief-001'], confirm_paid_generation: true,
       messages: [{ role: 'user', content: 'Make it bright' }],
     });
-    expect(later_chat.status).toBe(409);
-    expect(chat_advisor.suggest).not.toHaveBeenCalled();
+    expect(later_chat.status).toBe(200);
+    expect(chat_advisor.suggest).toHaveBeenCalledTimes(1);
   });
 
   it('blocks concurrent and uncertain retries from resubmitting the provider action', async () => {
@@ -1867,18 +1890,16 @@ describe('guarded paid score composition', () => {
       expect(score_composer.compose).not.toHaveBeenCalled();
     });
 
-    it('covers repriced reconciled attempts without reducing reservations or exceeding the current shared total', async () => {
+    it('covers repriced reconciled retries independently of stored budget totals', async () => {
       const store = new WebStorage(root_dir());
       const reservation = { owner: 'owner', logical_job_id: 'score-price', request_sha256: 'a'.repeat(64), cost: '0.01', cap: '1', total: '1' };
       await store.claim_score_compose(reservation);
       await store.finish_score_compose('owner', reservation.logical_job_id, reservation.request_sha256, 'outcome_unknown');
       await store.reconcile_score_compose('owner', reservation.logical_job_id, 'TEST-ONLY non-acceptance');
-      await expect(store.claim_score_compose({ ...reservation, cost: '0.02', total: '0.01' })).rejects.toBeInstanceOf(StorageConflict);
-      expect((await store.claim_score_compose({ ...reservation, cost: '0.02', total: '0.02' })).attempt_count).toBe(2);
+      expect((await store.claim_score_compose({ ...reservation, cost: '0.02', total: '0.01' })).attempt_count).toBe(2);
       await store.finish_score_compose('owner', reservation.logical_job_id, reservation.request_sha256, 'outcome_unknown', 2);
       await store.reconcile_score_compose('owner', reservation.logical_job_id, 'TEST-ONLY second non-acceptance');
-      await expect(store.claim_score_compose({ ...reservation, total: '0.019' })).rejects.toBeInstanceOf(StorageConflict);
-      expect((await store.claim_score_compose({ ...reservation, cost: '0.005', total: '0.02' })).attempt_count).toBe(3);
+      expect((await store.claim_score_compose({ ...reservation, cost: '0.005', total: '0.019' })).attempt_count).toBe(3);
       const db = new DatabaseSync(store.database_path);
       try {
         expect(db.prepare('SELECT reserved_usd, attempt_count FROM score_reservations').all())
@@ -2038,9 +2059,9 @@ describe('guarded paid Speech ledger with fictional local provider', () => {
   });
 
   it.each([
-    ['missing-key', 503], ['placeholder-resource', 503], ['invalid-rate', 503],
-    ['region-mismatch', 503], ['not-entitled', 403], ['per-run-cap', 409], ['invalid-enable', 503],
-  ])('refuses %s before provider construction', async (scenario, status) => {
+    ['missing-key', 503], ['placeholder-resource', 503], ['invalid-rate', 200],
+    ['region-mismatch', 503], ['not-entitled', 403], ['per-run-cap', 200], ['invalid-enable', 503],
+  ])('validates operational readiness independently of %s pricing', async (scenario, status) => {
     const root = root_dir();
     const environ = speech_environment(root);
     if (scenario === 'missing-key') environ.SPEECH_KEY = '';
@@ -2057,28 +2078,32 @@ describe('guarded paid Speech ledger with fictional local provider', () => {
     if (scenario === 'not-entitled') await store.set_user(issuer, 'user-a', { enabled: true, admin: true, paid_speech: false });
     const result = await request(app).post('/api/renders/estimate').auth(access_token, { type: 'bearer' }).send({ brief_ids: ['brief-001'] });
     expect(result.status).toBe(status);
+    if (scenario === 'invalid-rate') {
+      expect(result.body.estimated_cost_usd).toBeNull();
+      expect(result.body.estimate_unavailable_reason).toContain('pricing');
+    }
     expect(result.text).not.toContain('credential-sentinel');
     expect(speech_factory).not.toHaveBeenCalled();
   });
 
-  it('requires exact confirmation, persists usage, blocks retries and requires actual billing evidence', async () => {
+  it('requires input-bound consent, persists usage, allows unrelated new attempts and verifies actuals', async () => {
     const root = root_dir();
     const speech_factory = vi.fn(() => ({ synthesize: vi.fn(async () => ({ audio: new Float64Array(480), words: [], result_id: 'test-only' })) }));
     const { app, access_token, store } = await fixture({ data_dir: root, environ: speech_environment(root), speech_factory });
     expect(speech_factory).not.toHaveBeenCalled();
     const selection = { brief_ids: ['brief-001'] };
     const estimate = (await request(app).post('/api/renders/estimate').auth(access_token, { type: 'bearer' }).send(selection)).body;
-    for (const confirmation of [null, { ...estimate, brief_ids: ['brief-002'] }, { ...estimate, estimated_cost_usd: '0.000001' }]) {
+    for (const confirmation of [null, { ...estimate, brief_ids: ['brief-002'] }]) {
       expect((await request(app).post('/api/renders').auth(access_token, { type: 'bearer' }).send({ ...selection, mode: 'azure', confirmation })).status).toBe(409);
     }
     expect(speech_factory).not.toHaveBeenCalled();
-    const payload = { ...selection, mode: 'azure', confirmation: estimate };
+    const payload = { ...selection, mode: 'azure', confirmation: { ...estimate, estimated_cost_usd: null } };
     const run = await request(app).post('/api/renders').auth(access_token, { type: 'bearer' }).send(payload);
     expect(run.status).toBe(200);
     expect(run.body.attempt.status).toBe('awaiting_reconciliation');
     expect(speech_factory).toHaveBeenCalledTimes(1);
-    expect((await request(app).post('/api/renders').auth(access_token, { type: 'bearer' }).send(payload)).status).toBe(409);
-    expect((await request(app).get('/api/render-options').auth(access_token, { type: 'bearer' })).body.speech_status).toBe('busy');
+    expect((await request(app).post('/api/renders').auth(access_token, { type: 'bearer' }).send(payload)).status).toBe(200);
+    expect((await request(app).get('/api/render-options').auth(access_token, { type: 'bearer' })).body.speech_status).toBe('available');
     const attempt_id = run.body.attempt.attempt_id;
     expect((await request(app).post(`/api/attempts/${attempt_id}/reconcile`).auth(await token('user-b'), { type: 'bearer' })
       .send({ actual_cost_usd: '0', evidence_reference: 'test evidence' })).status).toBe(404);
@@ -2089,10 +2114,10 @@ describe('guarded paid Speech ledger with fictional local provider', () => {
     const reconciled = await request(app).post(`/api/attempts/${attempt_id}/reconcile`).auth(access_token, { type: 'bearer' })
       .send({ actual_cost_usd: '0.6', evidence_reference: 'TEST-ONLY billing export reference' });
     expect(reconciled.body.status).toBe('reconciled');
-    expect((await request(app).post('/api/renders').auth(access_token, { type: 'bearer' }).send(payload)).status).toBe(409);
+    expect((await request(app).post('/api/renders').auth(access_token, { type: 'bearer' }).send(payload)).status).toBe(200);
     const evidence = await request(app).get(run.body.outputs[0].evidence_url).auth(access_token, { type: 'bearer' });
     expect(evidence.body.manifest.azure_usage.billing_reconciled).toBe(true);
-    expect(evidence.body.status).toBe('Fail');
+    expect(evidence.body.status).toBe('Pending');
     for (const response of [run, evidence]) {
       expect(response.text).not.toContain('credential-sentinel');
       expect(response.text).not.toContain('evidence-secret-sentinel');
@@ -2116,11 +2141,11 @@ describe('guarded paid Speech ledger with fictional local provider', () => {
     expect(failed.body.detail.status).toBe('failed_or_unknown');
     expect(failed.text).not.toContain('credential-sentinel');
     expect(logging).not.toHaveBeenCalled();
-    expect((await request(app).post('/api/renders').auth(access_token, { type: 'bearer' }).send(payload)).status).toBe(409);
+    expect((await request(app).post('/api/renders').auth(access_token, { type: 'bearer' }).send(payload)).status).toBe(502);
     const reconcile = await request(app).post(`/api/attempts/${failed.body.detail.attempt_id}/reconcile`).auth(access_token, { type: 'bearer' })
       .send({ actual_cost_usd: '0', evidence_reference: 'TEST-ONLY failed request billing' });
     expect(reconcile.status).toBe(200);
-    expect(speech_factory).toHaveBeenCalledTimes(1);
+    expect(speech_factory).toHaveBeenCalledTimes(2);
   });
 });
 

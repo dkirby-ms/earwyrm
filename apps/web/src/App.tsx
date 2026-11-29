@@ -1,10 +1,10 @@
-import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
 import type { IPublicClientApplication } from '@azure/msal-browser'
 import { ApiError, apiBlob, apiJson } from './api'
 import { initializeAuth } from './auth'
 import type {
-  Access, AccessRequestStatus, AdminAccessRequest, BudgetOverview, EvaluationDraft, JingleDiagnostic, JingleHistory, JingleProgress,
-  LyricReservation, Output, PaidAttempt, PublicConfig, RenderRun, TextBudgetBalance, UserAccess, UserAccessDraft,
+  Access, AccessRequestStatus, AdminAccessRequest, BudgetBalance, BudgetOverview, EvaluationDraft, JingleDiagnostic, JingleHistory, JingleProgress,
+  Output, PaidAttempt, PublicConfig, RenderRun, UserAccess, UserAccessDraft,
 } from './types'
 
 const scopes = {
@@ -14,7 +14,7 @@ const scopes = {
 
 interface Identity { readonly issuer: string; readonly subject: string }
 type View = 'workspace' | 'admin'
-type AdminTask = 'diagnostics' | 'budgets' | 'access'
+type AdminTask = 'diagnostics' | 'usage' | 'access'
 type GenerationState = {
   status: 'idle' | 'running' | 'failed' | 'done'
   step: number
@@ -32,7 +32,7 @@ const initialGeneration: GenerationState = {
   currentStageElapsedMs: null, timingStatus: 'waiting',
 }
 const generationSteps = [
-  { stage: 'brief', title: 'Check the brief', detail: 'Check the budget and read the business description.', service: 'Earwyrm' },
+  { stage: 'brief', title: 'Check the brief', detail: 'Check service readiness and read the business description.', service: 'Earwyrm' },
   { stage: 'lyrics', title: 'Write the lyrics', detail: 'Extract the brand, offer, and call to action; draft lyrics and check the claims.', service: 'Azure OpenAI' },
   { stage: 'safety', title: 'Screen the lyrics', detail: 'Check for harmful content and protected material.', service: 'Azure Content Safety' },
   { stage: 'score', title: 'Compose the score', detail: 'Turn the accepted lyrics into notes and timing.', service: 'Azure OpenAI' },
@@ -79,13 +79,21 @@ function combinedCost(speech: string | null | undefined, ai: string | null | und
   return `${total.slice(0, -places)}.${total.slice(-places)}`
 }
 
-/** Ceil a non-negative decimal USD estimate to cents without changing accounting values. */
-function estimatedCost(amount: string): string {
+/** Displays optional estimates rounded up to cents without changing accounting values. */
+function estimatedCost(amount: string | null): string {
+  if (amount === null) return 'Unavailable'
   if (!/^\d+(?:\.\d+)?$/.test(amount)) throw new Error('Invalid estimated USD amount')
   const [whole, fraction = ''] = amount.split('.')
   const cents = BigInt(whole!) * 100n + BigInt(fraction.slice(0, 2).padEnd(2, '0'))
     + (/[1-9]/.test(fraction.slice(2)) ? 1n : 0n)
-  return `${cents / 100n}.${(cents % 100n).toString().padStart(2, '0')}`
+  return `$${cents / 100n}.${(cents % 100n).toString().padStart(2, '0')}`
+}
+
+/** Keeps incomplete estimated totals distinct from their known partial subtotal. */
+function usageSummary(usage: BudgetBalance): string {
+  return usage.estimated_usage_usd === null
+    ? `Estimate unavailable (${usage.unknown_estimate_count} unknown entries). Known subtotal: $${usage.known_estimated_usage_usd}.`
+    : `Estimated usage: $${usage.estimated_usage_usd}.`
 }
 
 function App() {
@@ -107,9 +115,8 @@ function App() {
   const [diagnostic, setDiagnostic] = useState<JingleDiagnostic | null>(null)
   const [diagnosticState, setDiagnosticState] = useState<'idle' | 'loading' | 'not-found' | 'error' | 'ready'>('idle')
   const [diagnosticError, setDiagnosticError] = useState('')
-  const [budget, setBudget] = useState<TextBudgetBalance | null>(null)
   const [adminBudgets, setAdminBudgets] = useState<BudgetOverview | null>(null)
-  const [budgetDraft, setBudgetDraft] = useState<{ scope: 'text' | 'speech' | 'user'; owner: string; limit_usd: string } | null>(null)
+  const [usageError, setUsageError] = useState('')
   const [userDraft, setUserDraft] = useState<UserAccessDraft>(emptyDraft)
   const [evaluations, setEvaluations] = useState<Readonly<Record<string, EvaluationDraft>>>({})
   const [evidence, setEvidence] = useState<Readonly<Record<string, string>>>({})
@@ -124,15 +131,6 @@ function App() {
   const busyRef = useRef(false)
   const audioUrls = useRef(new Map<string, { url: string; timer: number }>())
   const adminHeading = useRef<HTMLHeadingElement>(null)
-  const budgetDialog = useRef<HTMLDialogElement>(null)
-  const budgetEditing = budgetDraft !== null
-
-  useLayoutEffect(() => {
-    const dialog = budgetDialog.current
-    if (!dialog) return
-    if (budgetEditing) dialog.showModal()
-    else if (dialog.open) dialog.close()
-  }, [budgetEditing])
 
   function releaseAudio(outputId: string): void {
     const item = audioUrls.current.get(outputId)
@@ -148,12 +146,8 @@ function App() {
   }
 
   async function refreshHistory(authClient: IPublicClientApplication, publicConfig: PublicConfig): Promise<void> {
-    const [result, balance] = await Promise.all([
-      apiJson<JingleHistory>(authClient, publicConfig, '/api/jingles', scopes.read),
-      apiJson<TextBudgetBalance>(authClient, publicConfig, '/api/budget', scopes.read),
-    ])
+    const result = await apiJson<JingleHistory>(authClient, publicConfig, '/api/jingles', scopes.read)
     setHistory(result)
-    setBudget(balance)
     setHistoryUncertain(false)
   }
 
@@ -269,9 +263,8 @@ function App() {
       setAccess(null)
       setRequestStatus(null)
       setHistory(null)
-      setBudget(null)
       setAdminBudgets(null)
-      setBudgetDraft(null)
+      setUsageError('')
       setHistoryUncertain(false)
       setDescription('')
       setPronunciationHints('')
@@ -315,7 +308,7 @@ function App() {
 
   async function generate(event: FormEvent<HTMLFormElement>): Promise<void> {
     event.preventDefault()
-    if (!client || !config || !history?.estimate || historyUncertain || !description.trim()) return
+    if (!client || !config || !history?.generation_available || historyUncertain || !description.trim()) return
     await runAction('Generating jingle', async () => {
       const progressId = crypto.randomUUID()
       const controller = new AbortController()
@@ -478,14 +471,25 @@ function App() {
 
   async function loadAdmin(): Promise<void> {
     if (!client || !config) return
-    const [users, requests, budgets] = await Promise.all([
+    const [users, requests] = await Promise.all([
       apiJson<{ users: UserAccess[] }>(client, config, '/api/admin/users', scopes.read),
       apiJson<{ requests: AdminAccessRequest[] }>(client, config, '/api/admin/access-requests', scopes.read),
-      apiJson<BudgetOverview>(client, config, '/api/admin/budgets', scopes.read),
     ])
     setAdminUsers(users.users)
     setAdminRequests(requests.requests)
-    setAdminBudgets(budgets)
+  }
+
+  async function loadUsage(): Promise<void> {
+    if (!client || !config) return
+    setUsageError('')
+    try {
+      setAdminBudgets(await apiJson<BudgetOverview>(client, config, '/api/admin/budgets', scopes.read))
+      setAnnouncement('Usage data loaded.')
+    } catch (error) {
+      setAdminBudgets(null)
+      setUsageError(errorText(error, 'Usage data could not be loaded. Refresh usage to retry.'))
+      setAnnouncement('Usage data could not be loaded.')
+    }
   }
 
   async function checkDiagnostic(event: FormEvent<HTMLFormElement>): Promise<void> {
@@ -512,73 +516,6 @@ function App() {
         }
       }
     })
-  }
-
-  function editBudget(trigger: HTMLButtonElement, scope: 'text' | 'speech' | 'user', limit: string | null, owner = ''): void {
-    // Clicks don't focus buttons in every browser; set the native dialog's return target.
-    trigger.focus({ preventScroll: true })
-    setErrorMessage('')
-    setBudgetDraft({ scope, owner, limit_usd: limit ?? '' })
-  }
-
-  function cancelBudgetEdit(): void {
-    if (busyRef.current) return
-    setErrorMessage('')
-    setBudgetDraft(null)
-  }
-
-  async function saveBudget(event: FormEvent<HTMLFormElement>): Promise<void> {
-    event.preventDefault()
-    if (!client || !config || !budgetDraft || busyRef.current) return
-    const submitted = budgetDraft.scope === 'user' ? budgetDraft : { scope: budgetDraft.scope, limit_usd: budgetDraft.limit_usd }
-    let saved = false
-    await runAction('Saving budget limit', async () => {
-      await apiJson(client, config, '/api/admin/budgets', scopes.write, { method: 'PUT', body: submitted })
-      saved = true
-      setAnnouncement('Budget limit saved. Refreshing balances.')
-      try {
-        await Promise.all([loadAdmin(), refreshHistory(client, config)])
-      } catch (error) {
-        throw new Error(`The budget limit was saved, but balances could not be refreshed: ${errorText(error, 'Reload to check current balances.')}`)
-      }
-      setAnnouncement('Budget limit saved. Existing usage has not changed.')
-    })
-    if (saved) setBudgetDraft(null)
-  }
-
-  async function updateLyricReservation(
-    event: FormEvent<HTMLFormElement>,
-    reservation: LyricReservation,
-    action: 'settle' | 'correct' | 'reopen',
-  ): Promise<void> {
-    event.preventDefault()
-    if (!client || !config) return
-    const form = event.currentTarget
-    const values = new FormData(form)
-    const reason = String(values.get('reason') ?? '')
-    const body = action === 'reopen' ? { reason } : {
-      actual_cost_usd: String(values.get('actual_cost_usd') ?? ''),
-      evidence_reference: String(values.get('evidence_reference') ?? ''),
-      reason,
-    }
-    let saved = false
-    const label = action === 'settle' ? 'Recording lyric settlement'
-      : action === 'correct' ? 'Correcting lyric settlement' : 'Reopening lyric settlement'
-    await runAction(label, async () => {
-      await apiJson<{ reservation: LyricReservation }>(
-        client, config,
-        `/api/admin/lyric-reservations/${encodeURIComponent(reservation.reservation_id)}/${action}`,
-        scopes.write, { method: 'POST', body },
-      )
-      saved = true
-      setAnnouncement(`${label} saved. Refreshing balances and history.`)
-      try { await Promise.all([loadAdmin(), refreshHistory(client, config)]) }
-      catch (error) {
-        throw new Error(`The lyric settlement was saved, but budget data could not be refreshed: ${errorText(error, 'Reload to check current balances.')}`)
-      }
-      setAnnouncement('Lyric budget data refreshed.')
-    })
-    if (saved) form.reset()
   }
 
   function openAdmin(): void {
@@ -618,6 +555,7 @@ function App() {
         setAdminUsers([])
         setAdminRequests([])
         setAdminBudgets(null)
+        setUsageError('')
         setDiagnostic(null)
         setDiagnosticId('')
         setDiagnosticState('idle')
@@ -653,8 +591,8 @@ function App() {
       <main id="main" tabIndex={-1} aria-busy={booting || workspaceLoading}>
         <p className="visually-hidden" aria-live="polite" aria-atomic="true">{announcement}</p>
         {(booting || workspaceLoading) && <p className="loading-message" role="status">Loading your workspace…</p>}
-        {busy && !budgetEditing && generation.status !== 'running' && <p className="working-message">{announcement}</p>}
-        {errorMessage && !budgetEditing && <p className="alert" role="alert">{errorMessage}</p>}
+        {busy && generation.status !== 'running' && <p className="working-message">{announcement}</p>}
+        {errorMessage && <p className="alert" role="alert">{errorMessage}</p>}
         {config && config.setup_status !== 'ready' && <section className="panel sign-in-panel">
           <h2>Sign-in setup required</h2>
           <p>{config.setup_status === 'setup-needed' ? 'Configure the existing Entra External ID tenant values on the API, then reload this page.' : 'The API could not validate the External ID configuration. Check the server setup and reload this page.'}</p>
@@ -698,21 +636,17 @@ function App() {
                   <p id="pronunciation-help" className="description-help">For an unfamiliar brand word, use familiar words to check its syllables: zyvox = zee fox. One hint per line. Your lyrics keep the original spelling; listen to check the voice pronunciation.</p>
                   <textarea id="pronunciation-hints" value={pronunciationHints} onChange={event => setPronunciationHints(event.currentTarget.value)} maxLength={2000} disabled={busy} aria-describedby="pronunciation-help" rows={2} />
                 </details>
-                {budget && <>
-                  <p className="budget-balance">Lifetime allowance: ${budget.limit_usd}. Charged or reserved: ${budget.charged_usd}. Remaining: ${budget.remaining_usd}. Contact an administrator to adjust your allowance.</p>
-                  <p className="budget-balance">Lyric reserve: ${budget.lyric_reserved_usd}. Administrator-recorded verified lyric actual: ${budget.lyric_actual_usd}.</p>
-                  <p className="muted">Pending lyric reservations continue to count against your allowance until attributable billing evidence supports an actual cost.</p>
-                </>}
                 {history?.estimate && <div className="estimate-summary">
-                  <strong>Maximum estimated cost: ${estimatedCost(history.estimate.total_max_usd)}</strong>
-                  <p>AI and safety: ${estimatedCost(history.estimate.model_and_safety_max_usd)} · Speech: ${estimatedCost(history.estimate.speech_max_usd)}. Hosting is not included.</p>
+                  <strong>Estimated cost: {estimatedCost(history.estimate.total_max_usd)}</strong>
+                  <p>AI and safety: {estimatedCost(history.estimate.model_and_safety_max_usd)} · Speech: {estimatedCost(history.estimate.speech_max_usd)}. Hosting is not included.</p>
                   <p className="muted">Estimates are rounded up to the nearest cent for display.</p>
-                  <p>Generate starts paid provider calls. Actual charges may differ.</p>
                 </div>}
+                {history?.estimate_unavailable_reason && <p className="muted">{history.estimate_unavailable_reason}</p>}
+                <p className="muted">Generate starts paid provider calls. No application spending cap is enforced; actual charges may differ.</p>
                 {history?.unavailable_reason && <p className="notice" role="status">Generation unavailable: {history.unavailable_reason}</p>}
                 {historyUncertain && <p className="notice" role="status">Run status is unavailable. Reload status before generating.</p>}
                 <div className="button-row">
-                  <button className="button button-primary" type="submit" disabled={busy || !description.trim() || !history?.estimate || Boolean(history.unavailable_reason) || historyUncertain}>Generate jingle</button>
+                  <button className="button button-primary" type="submit" disabled={busy || !description.trim() || !history?.generation_available || historyUncertain}>Generate jingle</button>
                   {historyUncertain && <button className="button button-secondary" type="button" disabled={busy} onClick={() => void reloadWorkspace()}>Reload status</button>}
                 </div>
               </form>
@@ -766,16 +700,16 @@ function App() {
             </section>
             {unresolved.length > 0 && <section className="jingle-reconciliation" aria-labelledby="reconciliation-heading">
               <h2 id="reconciliation-heading">Usage awaiting reconciliation</h2>
-              <p>Record provider billing evidence for each unresolved attempt. Do not retry an uncertain attempt.</p>
+              <p>Record provider billing evidence when available. Unknown outcomes do not block unrelated new jingles; do not resubmit the same uncertain job.</p>
               {unresolved.map(run => {
                 const attempt = run.attempt!
                 return <details key={attempt.attempt_id}>
                   <summary>Attempt {attempt.attempt_id} · {attempt.status}</summary>
-                  <p>Speech estimate: ${estimatedCost(attempt.estimated_cost_usd)}</p>
+                  <p>Speech estimate: {estimatedCost(attempt.estimated_cost_usd)}</p>
                   <form onSubmit={event => void reconcile(event, attempt)}>
                     <label>Actual Speech cost in USD<input type="text" inputMode="decimal" name="actual_cost_usd" maxLength={64} required disabled={busy} /></label>
                     <label>Billing evidence reference<input type="text" name="evidence_reference" maxLength={500} required disabled={busy} /></label>
-                    {attempt.jingle_estimate && <label>Verified AI services cost in USD (optional)<input type="text" inputMode="decimal" name="ai_actual_cost_usd" maxLength={64} disabled={busy} /></label>}
+                    {(attempt.jingle || attempt.jingle_estimate) && <label>Verified AI services cost in USD (optional)<input type="text" inputMode="decimal" name="ai_actual_cost_usd" maxLength={64} disabled={busy} /></label>}
                     <button className="button button-secondary" type="submit" disabled={busy}>Record reconciliation</button>
                   </form>
                 </details>
@@ -788,7 +722,7 @@ function App() {
               {history?.runs.map(run => {
                 const attempt = run.attempt
                 const total = combinedCost(attempt?.actual_cost_usd, attempt?.jingle_ai_actual_cost_usd)
-                const isJingle = run.mode === 'jingle' || Boolean(attempt?.jingle_estimate)
+                const isJingle = run.mode === 'jingle' || Boolean(attempt?.jingle || attempt?.jingle_estimate)
                 const playable = isJingle ? [...(run.outputs ?? [])].filter(output => output.variant === 'spoken' || output.variant === 'vocoded').sort((a, b) => Number(a.variant !== 'spoken') - Number(b.variant !== 'spoken')) : []
                 return <article className="jingle-run" key={run.run_id}>
                   <div className="run-heading">
@@ -796,7 +730,7 @@ function App() {
                     {run.created_at && <time dateTime={run.created_at}>{new Date(run.created_at).toLocaleString()}</time>}
                   </div>
                   {run.status !== 'completed' && <p className="muted">{run.status === 'rendering' ? 'Generation in progress' : 'Generation failed or could not be confirmed'}</p>}
-                  {attempt?.jingle_estimate && <p className="run-cost">Estimated max: ${estimatedCost(attempt.jingle_estimate.total_max_usd)} · Speech estimate after generation: ${estimatedCost(attempt.estimated_cost_usd)}</p>}
+                  {isJingle && attempt && <p className="run-cost">Estimated cost: {estimatedCost(attempt.jingle_estimate?.total_max_usd ?? null)} · Speech estimate after generation: {estimatedCost(attempt.estimated_cost_usd)}</p>}
                   {attempt && <p className="run-cost">Actual cost: {total === null ? 'Pending or unknown' : `$${total} (AI services and Speech; hosting excluded)`}</p>}
                   {attempt && total === null && attempt.actual_cost_usd != null && <p className="run-cost">Recorded Speech cost: ${attempt.actual_cost_usd}{isJingle ? ' · AI service charges not recorded' : ''}</p>}
                   {isJingle && playable.length === 0 && <p className="muted">No audio is available for this run.</p>}
@@ -829,7 +763,7 @@ function App() {
             <nav className="admin-rail" aria-label="Administration tasks">
               <h2 id="admin-heading" ref={adminHeading} tabIndex={-1}>Administration</h2>
               <button type="button" aria-pressed={adminTask === 'diagnostics'} disabled={busy} onClick={() => setAdminTask('diagnostics')}>Job diagnostics</button>
-              <button type="button" aria-pressed={adminTask === 'budgets'} disabled={busy} onClick={() => setAdminTask('budgets')}>Budgets and usage</button>
+              <button type="button" aria-pressed={adminTask === 'usage'} disabled={busy} onClick={() => { setAdminTask('usage'); void runAction('Loading usage', loadUsage) }}>Usage</button>
               <button type="button" aria-pressed={adminTask === 'access'} disabled={busy} onClick={() => setAdminTask('access')}>Application access</button>
             </nav>
             <div className="workspace-view admin-work">
@@ -883,107 +817,33 @@ function App() {
                 </li>)}</ol>}
               </div>}
             </section>
-            <div hidden={adminTask !== 'budgets'}>
+            <div hidden={adminTask !== 'usage'}>
             <section className="budget-admin" aria-labelledby="budgets-heading">
               <div className="section-heading">
-                <h3 id="budgets-heading">Budgets and usage</h3>
-                <button className="button button-secondary" type="button" disabled={busy} onClick={() => void runAction('Refreshing budgets', loadAdmin)}>Refresh budgets</button>
+                <h3 id="budgets-heading">Usage</h3>
+                <button className="button button-secondary" type="button" disabled={busy} onClick={() => void runAction('Refreshing usage', loadUsage)}>Refresh usage</button>
               </div>
-              <p>All amounts are USD. Limits are lifetime totals, not additional credits. Lowering a limit never removes usage; zero stops new spending.</p>
+              <p>Informational estimates and recorded actuals in USD. No application spending limits apply.</p>
+              {usageError && <p className="alert" role="alert">{usageError}</p>}
               {adminBudgets ? <>
                 <dl className="budget-summary">
-                  <div><dt>Shared AI and safety</dt><dd>Limit: {adminBudgets.text.limit_usd === null ? 'Not configured' : `$${adminBudgets.text.limit_usd}`}. Charged or reserved: ${adminBudgets.text.charged_usd}. Remaining: {adminBudgets.text.remaining_usd === null ? 'Unavailable' : `$${adminBudgets.text.remaining_usd}`}.</dd>
-                    <dd>Lyric reserve: ${adminBudgets.text.lyric_reserved_usd}. Administrator-recorded verified lyric actual: ${adminBudgets.text.lyric_actual_usd}.</dd>
-                    <dd><button className="button button-secondary" type="button" aria-haspopup="dialog" disabled={busy} onClick={event => editBudget(event.currentTarget, 'text', adminBudgets.text.limit_usd)}>Edit AI budget</button></dd></div>
-                  <div><dt>Shared Speech</dt><dd>Limit: {adminBudgets.speech.limit_usd === null ? 'Not configured' : `$${adminBudgets.speech.limit_usd}`}. Charged or reserved: ${adminBudgets.speech.charged_usd}. Remaining: {adminBudgets.speech.remaining_usd === null ? 'Unavailable' : `$${adminBudgets.speech.remaining_usd}`}.</dd>
-                    <dd><button className="button button-secondary" type="button" aria-haspopup="dialog" disabled={busy} onClick={event => editBudget(event.currentTarget, 'speech', adminBudgets.speech.limit_usd)}>Edit Speech budget</button></dd></div>
+                  <div><dt>AI and safety</dt><dd>{usageSummary(adminBudgets.text)}</dd>
+                    <dd>Recorded lyric actuals: ${adminBudgets.text.lyric_actual_usd}.</dd></div>
+                  <div><dt>Speech</dt><dd>{usageSummary(adminBudgets.speech)}</dd>
+                    <dd>Recorded actuals: ${adminBudgets.actuals.speech_usd}.</dd></div>
                 </dl>
-                <p>Recorded actual charges: Speech ${adminBudgets.actuals.speech_usd}; AI and safety ${adminBudgets.actuals.ai_usd}. Speech attempts awaiting reconciliation: {adminBudgets.actuals.unreconciled_speech_attempts}.</p>
-                <p className="muted">Lyric actuals are recorded from administrator-provided evidence; Earwyrm does not fetch Azure billing data. Score calls remain reserved. Full-jingle AI actuals are listed separately and are not added to lyric actuals. Unattributed text amount counted toward the shared AI budget: ${adminBudgets.unattributed_text_usd}.</p>
-                <section aria-labelledby="lyric-reservations-heading">
-                  <h4 id="lyric-reservations-heading">Lyric reservations</h4>
-                  <p>Keep entries pending when cost cannot be attributed. Settlement records evidence and a reason; corrections and reopenings remain in the history.</p>
-                  {adminBudgets.lyric_reservations.length === 0
-                    ? <p className="muted">No lyric reservations have been recorded.</p>
-                    : <ul className="lyric-reservation-list">{adminBudgets.lyric_reservations.map(reservation => <li key={reservation.reservation_id}>
-                      <p className="lyric-reservation-summary">
-                        <strong>{reservation.settlement_status === 'pending' ? 'Pending' : 'Settled'}</strong>
-                        {' · '}{reservation.action}{' · '}<code>{reservation.reservation_id}</code>
-                        {' · '}{reservation.owner === null ? 'Unattributed legacy reservation' : `Owner ${reservation.owner}`}
-                        {' · '}Reserved ${reservation.reserved_usd}
-                        {reservation.actual_cost_usd !== null && <> · Administrator-recorded actual ${reservation.actual_cost_usd}</>}
-                        {' · '}Created <time dateTime={reservation.created_at}>{new Date(reservation.created_at).toLocaleString()}</time>
-                      </p>
-                      {reservation.events.length > 0 && <details className="lyric-reservation-history">
-                        <summary>Transition history ({reservation.events.length})</summary>
-                        <ol>{reservation.events.map(item => <li key={item.event_id}>
-                          <p><time dateTime={item.created_at}>{new Date(item.created_at).toLocaleString()}</time>
-                            {' · '}{item.event_type} by <code>{item.actor_subject}</code>
-                            {' · '}{item.previous_status === 'pending' ? `Previous hold: $${reservation.reserved_usd}` : `Previous actual: $${item.previous_actual_usd}`}
-                            {' · '}{item.new_status === 'pending' ? `Current hold: $${reservation.reserved_usd}` : `Current actual: $${item.new_actual_usd}`}</p>
-                          <p>{item.reason}{item.evidence_reference ? ` · Evidence: ${item.evidence_reference}` : ''}</p>
-                        </li>)}</ol>
-                      </details>}
-                      {reservation.settlement_status === 'pending'
-                        ? <form className="lyric-settlement-form" aria-label={`Settle lyric reservation ${reservation.reservation_id}`} onSubmit={event => void updateLyricReservation(event, reservation, 'settle')}>
-                          <label>Verified actual lyric cost (USD)<input name="actual_cost_usd" type="text" inputMode="decimal" pattern="[0-9]+(\.[0-9]+)?" maxLength={64} required disabled={busy} /></label>
-                          <label>Billing evidence reference<input name="evidence_reference" type="text" maxLength={500} required disabled={busy} /></label>
-                          <label>Settlement reason<input name="reason" type="text" maxLength={1000} required disabled={busy} /></label>
-                          <button className="button button-secondary" type="submit" disabled={busy}>Record verified lyric cost</button>
-                        </form>
-                        : <div className="lyric-settlement-actions">
-                          <form className="lyric-settlement-form" aria-label={`Correct lyric reservation ${reservation.reservation_id}`} onSubmit={event => void updateLyricReservation(event, reservation, 'correct')}>
-                            <label>Corrected actual lyric cost (USD)<input name="actual_cost_usd" type="text" inputMode="decimal" pattern="[0-9]+(\.[0-9]+)?" maxLength={64} required disabled={busy} /></label>
-                            <label>Replacement billing evidence reference<input name="evidence_reference" type="text" maxLength={500} required disabled={busy} /></label>
-                            <label>Correction reason<input name="reason" type="text" maxLength={1000} required disabled={busy} /></label>
-                            <button className="button button-secondary" type="submit" disabled={busy}>Correct recorded cost</button>
-                          </form>
-                          <form className="lyric-settlement-form" aria-label={`Reopen lyric reservation ${reservation.reservation_id}`} onSubmit={event => void updateLyricReservation(event, reservation, 'reopen')}>
-                            <label>Reopening reason<input name="reason" type="text" maxLength={1000} required disabled={busy} /></label>
-                            <button className="button button-secondary" type="submit" disabled={busy}>Reopen reservation</button>
-                          </form>
-                        </div>}
-                    </li>)}</ul>}
-                </section>
-                <h4>User lifetime allowances</h4>
-                <p>Users start with a $5 trial allowance shared across paid features. Existing attributable usage counts. Allowances do not reset automatically.</p>
+                <p>Recorded full-jingle AI actuals: ${adminBudgets.actuals.ai_usd}. Attempts without recorded Speech actuals: {adminBudgets.actuals.unreconciled_speech_attempts}.</p>
+                <p className="muted">Actuals come from supplied billing evidence, not an automatic Azure billing feed. Full-jingle AI and lyric actuals are reported separately to avoid double counting.</p>
+                <h4>User usage</h4>
                 <ul className="stack budget-users">{adminBudgets.users.map(user => <li key={`${user.issuer}:${user.subject}`}>
-                  <p><code>{user.subject}</code>: limit ${user.limit_usd}; charged or reserved ${user.charged_usd}; remaining ${user.remaining_usd}; lyric reserve ${user.lyric_reserved_usd}; verified lyric actual ${user.lyric_actual_usd}.</p>
-                  <button className="button button-secondary" type="button" aria-haspopup="dialog" disabled={busy} onClick={event => editBudget(event.currentTarget, 'user', user.limit_usd, user.subject)}>Edit budget for {user.subject}</button>
+                  <p><code>{user.subject}</code>: {usageSummary(user)} Recorded lyric actuals: ${user.lyric_actual_usd}.</p>
                 </li>)}</ul>
-              </> : <p role="status">Budget data has not loaded. Use Refresh budgets to retry.</p>}
-              <dialog
-                ref={budgetDialog}
-                aria-labelledby="budget-dialog-title"
-                aria-describedby="budget-limit-target"
-                onCancel={event => { event.preventDefault(); cancelBudgetEdit() }}
-                onKeyDown={event => {
-                  if (event.key === 'Escape' && !event.nativeEvent.isComposing && !event.defaultPrevented) {
-                    event.preventDefault()
-                    cancelBudgetEdit()
-                  }
-                }}
-              >
-                {budgetDraft && <div className="dialog-content">
-                  <h4 id="budget-dialog-title">Edit budget limit</h4>
-                  <p id="budget-limit-target" className="budget-target">Editing: {budgetDraft.scope === 'user' ? `Lifetime allowance for ${budgetDraft.owner}` : budgetDraft.scope === 'text' ? 'Shared AI and safety' : 'Shared Speech'}</p>
-                  <form className="budget-limit-form" onSubmit={event => void saveBudget(event)}>
-                    <label>Budget limit (USD)<input type="text" inputMode="decimal" pattern="[0-9]{1,8}(\.[0-9]{1,12})?" maxLength={21} required readOnly={busy} value={budgetDraft.limit_usd} aria-describedby="budget-limit-help" onChange={event => setBudgetDraft({ ...budgetDraft, limit_usd: event.currentTarget.value })} /></label>
-                    <p id="budget-limit-help">Enter the new total limit, for example 5 or 10.50. Raising a shared limit does not enable disabled services or change per-action caps.</p>
-                    {busy && <p role="status">{announcement}</p>}
-                    {errorMessage && <p className="alert" role="alert">{errorMessage}</p>}
-                    <div className="button-row">
-                      <button className="button button-primary" type="submit" aria-disabled={busy}>Save budget limit</button>
-                      <button className="button button-secondary" type="button" aria-disabled={busy} onClick={cancelBudgetEdit}>Cancel</button>
-                    </div>
-                  </form>
-                </div>}
-              </dialog>
+              </> : !usageError && <p role="status">Usage data has not loaded. Use Refresh usage to retry.</p>}
             </section>
             </div>
             <div hidden={adminTask !== 'access'}>
             <h2>Manage application access</h2>
-            <p>Granting enables baseline access. Jingle generation also depends on service and budget settings. Paid Speech access applies only to legacy endpoints.</p>
+            <p>Granting enables baseline access. Jingle generation also depends on service readiness. Paid Speech access applies only to legacy endpoints.</p>
             <section aria-labelledby="access-requests-heading">
               <h3 id="access-requests-heading">Pending access requests</h3>
               {adminRequests.length ? <ul className="stack">{adminRequests.map(request => <li key={request.request_id}>

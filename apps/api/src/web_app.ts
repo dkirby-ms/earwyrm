@@ -57,9 +57,9 @@ export const BriefSelection = z.object({
   composition_selections: z.array(z.strictObject({ brief_id: z.string(), job_id: z.uuid() })).max(3).optional(),
 });
 export type BriefSelection = z.infer<typeof BriefSelection>;
-/** Must match canonical server ordering and the exact decimal estimate, not browser arithmetic. */
+/** Binds explicit paid consent to canonical server inputs; price is optional information. */
 export const RenderConfirmation = BriefSelection.extend({
-  estimated_cost_usd: z.string().min(1).max(64),
+  estimated_cost_usd: z.string().min(1).max(64).nullable().optional(),
   input_fingerprint: z.string().regex(/^[a-f0-9]{64}$/).optional(),
 });
 export type RenderConfirmation = z.infer<typeof RenderConfirmation>;
@@ -87,12 +87,6 @@ export const UserAccessSubmission = z.object({
 });
 export type UserAccessSubmission = z.infer<typeof UserAccessSubmission>;
 const AccessRequestBody = z.strictObject({});
-const BudgetLimit = z.string().regex(/^\d{1,8}(?:\.\d{1,12})?$/, 'Use a nonnegative USD decimal with up to 12 decimal places');
-const BudgetSubmission = z.discriminatedUnion('scope', [
-  z.strictObject({ scope: z.literal('text'), limit_usd: BudgetLimit }),
-  z.strictObject({ scope: z.literal('speech'), limit_usd: BudgetLimit }),
-  z.strictObject({ scope: z.literal('user'), owner: z.string().min(1).max(1024).refine(value => value === value.trim()), limit_usd: BudgetLimit }),
-]);
 const AccessRequestDecisionBody = z.strictObject({ decision: z.enum(['approved', 'denied']) });
 const ScoreReconciliationSubmission = z.strictObject({
   owner: z.string().trim().min(1).max(200),
@@ -161,7 +155,7 @@ const lyric_failure_explanations: Record<string, string> = {
   cta_meter: 'the closing line does not fit the permitted syllable count',
   cta_brand_count: 'the closing line repeats the business name too many times',
   invalid_pronunciation_hint: 'the pronunciation hint has an invalid format',
-  invalid_lyric_budget: 'the AI spending limit is not configured correctly',
+  invalid_lyric_budget: 'a legacy pricing configuration error was recorded; spending limits are no longer enforced',
   lyric_call_limit: 'the request exceeded its configured AI call limit',
   lyric_request_too_large: 'the request is too large for the lyric service',
   missing_jingle_direction_adapter: 'the jingle description service is not configured',
@@ -197,18 +191,7 @@ function decimal(value: string, detail = 'Invalid metered cost'): Decimal {
   return parsed;
 }
 
-function positive_decimal(source: Environment, name: string): Decimal {
-  try {
-    const value = decimal(source[name] ?? '');
-    if (value.lte(0)) throw new PaidConfigurationError('Speech budget settings are invalid');
-    return value;
-  } catch (error) {
-    if (error instanceof HttpError) throw new PaidConfigurationError('Speech budget settings are invalid');
-    throw error;
-  }
-}
-
-function paid_settings(source: Environment, entitled: boolean): [SpeechEvidence, Decimal, Decimal] {
+function paid_settings(source: Environment, entitled: boolean): SpeechEvidence {
   const enabled = (source.SPEECH_ENABLED ?? 'false').trim().toLowerCase();
   if (enabled === '' || enabled === 'false') throw new PaidRenderingDisabled('Paid Speech rendering is disabled');
   if (enabled !== 'true') throw new PaidConfigurationError('Speech enablement setting is invalid');
@@ -221,14 +204,16 @@ function paid_settings(source: Environment, entitled: boolean): [SpeechEvidence,
   }
   let evidence: SpeechEvidence;
   try {
-    evidence = 'resourceId' in settings && source.SPEECH_RATE_EVIDENCE !== undefined
-      ? parse_speech_evidence(source.SPEECH_RATE_EVIDENCE)
+    evidence = 'resourceId' in settings && (source.SPEECH_RATE_EVIDENCE !== undefined || source.SPEECH_EVIDENCE_PATH === undefined)
+      ? parse_speech_evidence(source.SPEECH_RATE_EVIDENCE ?? JSON.stringify({
+        tier: 'S0', region: settings.region, resource_reference: settings.resourceId,
+      }))
       : load_evidence(expand_path(source.SPEECH_EVIDENCE_PATH ?? 'renders/speech-evidence.json'));
   } catch (error) {
     if (error instanceof Error && (error instanceof SyntaxError || error instanceof z.ZodError ||
         error.message.startsWith('[DecimalError]') || /Rate evidence|Supply a finite/.test(error.message) ||
         is_storage_error(error))) {
-      throw new PaidConfigurationError('Speech rate and resource evidence is invalid');
+      throw new PaidConfigurationError('Speech resource evidence is invalid');
     }
     throw error;
   }
@@ -238,7 +223,7 @@ function paid_settings(source: Environment, entitled: boolean): [SpeechEvidence,
     throw new PaidConfigurationError('Speech resource evidence is not usable');
   }
   const sanitized = Object.fromEntries(EVIDENCE_FIELDS.map(field => [field, evidence[field] ?? null])) as SpeechEvidence;
-  return [sanitized, positive_decimal(source, 'SPEECH_PER_RUN_CAP_USD'), positive_decimal(source, 'SPEECH_TOTAL_BUDGET_USD')];
+  return sanitized;
 }
 
 function selected_inputs(requested_ids: string[], custom_briefs: CustomBrief[] = []) {
@@ -289,7 +274,8 @@ function identity(response: Response): { issuer: string; subject: string } {
 function actual_request_cost(output: OutputRecord): Decimal | null {
   const attempt = output.attempt;
   if (!attempt) return output.manifest.azure_usage?.submitted_characters === 0 ? new Decimal(0) : null;
-  if (attempt.status !== 'reconciled' || attempt.actual_cost_usd === null) return null;
+  if (attempt.status !== 'reconciled' || attempt.actual_cost_usd === null || attempt.estimated_cost_usd === null ||
+      attempt.per_brief_estimates[output.brief_id] == null) return null;
   const total = new Decimal(attempt.estimated_cost_usd);
   if (total.lte(0)) return null;
   return new Decimal(attempt.actual_cost_usd).mul(attempt.per_brief_estimates[output.brief_id]!).div(total);
@@ -299,7 +285,6 @@ function output_status(output: OutputRecord): 'Pass' | 'Pending' | 'Fail' {
   const { manifest, evaluation } = output;
   if (manifest.status === 'Fail' || manifest.numeric_gates === 'Fail') return 'Fail';
   const cost = actual_request_cost(output);
-  if (cost?.gte('0.50')) return 'Fail';
   if (!evaluation) return 'Pending';
   if (!evaluation.brand_match || !evaluation.cta_match || evaluation.self_rating !== ACCEPTED_RATING) return 'Fail';
   if (manifest.numeric_gates !== 'Pass') return 'Pending';
@@ -307,7 +292,7 @@ function output_status(output: OutputRecord): 'Pass' | 'Pending' | 'Fail' {
   if (!Array.isArray(components) || !components.length || components.some((item: unknown) =>
     typeof item !== 'object' || item === null || !('status' in item) || item.status !== 'Pass')) return 'Pending';
   if (!cost) return 'Pending';
-  return cost.div(2).gte('0.50') ? 'Fail' : 'Pass';
+  return 'Pass';
 }
 
 function public_output(output: OutputRecord) {
@@ -440,7 +425,7 @@ export function create_app(options: CreateAppOptions = {}): Express {
     const store = await storage();
     const user = await store.get_user(identity(response).issuer, identity(response).subject);
     if (!user?.paid_speech || (source.LYRIC_ENABLED ?? 'false').trim().toLowerCase() !== 'true') return false;
-    try { lyric_settings(); lyric_budget(source); }
+    try { lyric_settings(); }
     catch (error) { if (error instanceof CloudFailure) return false; throw error; }
     return store.has_lyric_budget();
   }
@@ -449,7 +434,7 @@ export function create_app(options: CreateAppOptions = {}): Express {
     const settings = lyric_settings();
     const budget = lyric_budget(source);
     const allowance = lyric_allowance(action, budget);
-    await (await storage()).reserve_lyric_action(action === 'jingle_write' ? 'write' : action, allowance.cost, budget.per_action, budget.total, owner);
+    await (await storage()).reserve_lyric_action(action === 'jingle_write' ? 'write' : action, allowance.cost, null, null, owner);
     if (options.lyric_backend) return options.lyric_backend;
     const clientId = source.LYRIC_MANAGED_IDENTITY_CLIENT_ID;
     const authOptions = { retryOptions: { maxRetries: 0 } };
@@ -632,7 +617,7 @@ export function create_app(options: CreateAppOptions = {}): Express {
     if (!user?.enabled) throw new HttpError(403, 'Application access denied');
     next();
   }];
-  async function paid_configuration(response: Response, jingle = false): Promise<[SpeechEvidence, Decimal, Decimal]> {
+  async function paid_configuration(response: Response, jingle = false): Promise<SpeechEvidence> {
     const { issuer, subject } = identity(response);
     const user = await (await storage()).get_user(issuer, subject);
     try { return paid_settings(source, Boolean(user?.enabled && (jingle || user.paid_speech))); }
@@ -767,27 +752,12 @@ export function create_app(options: CreateAppOptions = {}): Express {
       throw error;
     }
   });
-  function budget_defaults() {
-    const configured = (name: string): string | null => {
-      const value = source[name]?.trim();
-      if (value === undefined) return null;
-      if (name === 'LYRIC_TOTAL_BUDGET_USD' && !/^\d{1,8}(?:\.\d{1,12})?$/.test(value)) {
-        throw new HttpError(503, 'Budget configuration is invalid');
-      }
-      try { return decimal(value).toFixed(); }
-      catch (error) {
-        if (error instanceof HttpError) throw new HttpError(503, 'Budget configuration is invalid');
-        throw error;
-      }
-    };
-    return { text: configured('LYRIC_TOTAL_BUDGET_USD'), speech: configured('SPEECH_TOTAL_BUDGET_USD') };
-  }
   app.get('/api/budget', ...authorized('renders.read'), async (_request, response) => {
     response.json(await (await storage()).get_user_budget(identity(response).subject));
   });
   app.get('/api/admin/budgets', ...authorized('renders.read'), async (_request, response) => {
     const { issuer, subject } = identity(response);
-    response.json(await (await storage()).budgets_as_admin(issuer, subject, budget_defaults()));
+    response.json(await (await storage()).budgets_as_admin(issuer, subject, { text: null, speech: null }));
   });
   app.get('/api/admin/jingle-diagnostics/:id', ...authorized('renders.read'), async (request, response) => {
     const id = parse(z.uuid(), request.params.id);
@@ -826,17 +796,11 @@ export function create_app(options: CreateAppOptions = {}): Express {
       store.reopen_lyric_reservation_as_admin(actor.issuer, actor.subject, reservation_id, payload.reason));
     response.json({ reservation });
   });
-  app.put('/api/admin/budgets', ...authorized('renders.write'), async (request, response) => {
-    const payload = parse(BudgetSubmission, request.body);
+  app.put('/api/admin/budgets', ...authorized('renders.write'), async (_request, response) => {
     const { issuer, subject } = identity(response);
-    try {
-      await (await storage()).set_budget_as_admin(issuer, subject, payload.scope,
-        payload.scope === 'user' ? payload.owner : '', payload.limit_usd);
-    } catch (error) {
-      if (error instanceof StorageNotFound) throw new HttpError(404, 'Budget user was not found');
-      throw error;
-    }
-    response.json({ status: 'updated' });
+    const user = await (await storage()).get_user(issuer, subject);
+    if (!user?.admin) throw new HttpError(403, 'Administrator access required');
+    throw new HttpError(410, 'Budget limits have been retired. Usage reporting remains available; no spending cap is enforced.');
   });
   app.get('/api/admin/users', ...authorized('renders.read'), async (_request, response) => {
     const { issuer, subject } = identity(response);
@@ -940,7 +904,7 @@ export function create_app(options: CreateAppOptions = {}): Express {
     const available = await lyric_available(response);
     response.json({
       available,
-      score_compose_max_usd: available ? lyric_allowance('compose', lyric_budget(source)).cost.toFixed() : null,
+      score_compose_max_usd: available ? lyric_allowance('compose', lyric_budget(source)).cost?.toFixed() ?? null : null,
       option_count: 3,
       options: stored.map(public_lyric_option),
     });
@@ -1054,7 +1018,6 @@ export function create_app(options: CreateAppOptions = {}): Express {
     const request_sha256 = createHash('sha256').update(canonical_json(score_input)).digest('hex');
     const claim = await store.claim_score_compose({
       owner, logical_job_id, request_sha256, cost: allowance.cost,
-      cap: budget.per_action, total: budget.total,
     });
     if (!claim.claimed) {
       if (claim.status === 'outcome_unknown') {
@@ -1195,7 +1158,7 @@ export function create_app(options: CreateAppOptions = {}): Express {
     let speech_status = 'unavailable';
     if (!enabled || enabled === 'false') speech_status = 'disabled';
     else if (enabled === 'true') {
-      try { await paid_configuration(response); speech_status = await (await storage()).has_unreconciled_paid_attempt() ? 'busy' : 'available'; }
+      try { await paid_configuration(response); speech_status = render_active ? 'busy' : 'available'; }
       catch (error) { if (!(error instanceof HttpError && [403, 503].includes(error.status))) throw error; }
     }
     response.json({ instrumental_available: true, speech_status });
@@ -1203,24 +1166,24 @@ export function create_app(options: CreateAppOptions = {}): Express {
   app.post('/api/renders/estimate', ...authorized('renders.write'), async (request, response) => {
     const payload = parse(BriefSelection, request.body);
     const selected = await render_inputs(payload, identity(response).subject);
-    const [evidence, cap] = await paid_configuration(response);
-    const estimate = selected.reduce((total, { text }) => total.add(cost_for(text, evidence)), new Decimal(0));
-    if (estimate.gt(cap)) throw new HttpError(409, 'Per-run Speech cap exceeded');
+    const evidence = await paid_configuration(response);
+    const estimate = cost_for(selected.map(({ text }) => text).join(''), evidence);
     const fingerprint = render_fingerprint(selected);
     response.json({
-      brief_ids: selected.map(({ brief }) => brief.brief_id), estimated_cost_usd: estimate.toString(),
+      brief_ids: selected.map(({ brief }) => brief.brief_id), estimated_cost_usd: estimate?.toString() ?? null,
+      estimate_unavailable_reason: estimate === null ? 'Speech pricing is unavailable; provider charges still apply.' : null,
       ...(fingerprint ? { input_fingerprint: fingerprint } : {}),
       ...(payload.lyric_selections?.length ? { lyric_selections: selected.flatMap(value => value.lyric_source
         ? [{ brief_id: value.brief.brief_id, option_id: value.lyric_source.option_id }] : []) } : {}),
       ...(payload.composition_selections?.length ? { composition_selections: payload.composition_selections } : {}),
     });
   });
-  async function render_selection(payload: RenderRequest, response: Response, jingle_estimate?: JingleEstimate, on_stage?: (stage: 'voice' | 'mix') => void | Promise<void>) {
+  async function render_selection(payload: RenderRequest, response: Response, jingle?: { estimate: JingleEstimate | null }, on_stage?: (stage: 'voice' | 'mix') => void | Promise<void>) {
     if (payload.mode === 'instrumental' && payload.lyric_selections?.length) {
       throw new HttpError(422, 'Instrumental previews do not render selected lyrics');
     }
     const selected = await render_inputs(payload, identity(response).subject);
-    if (jingle_estimate && (payload.mode !== 'azure' || selected.length !== 1 ||
+    if (jingle && (payload.mode !== 'azure' || selected.length !== 1 ||
         !selected[0]?.composition?.result.tempo_bpm || !selected[0].lyric_source)) {
       throw new HttpError(409, 'An AI score and screened lyrics are required. No fallback audio was generated.');
     }
@@ -1238,26 +1201,22 @@ export function create_app(options: CreateAppOptions = {}): Express {
     }
     let reservation: Parameters<WebStorage['reserve_paid_run']>[0] | undefined;
     if (payload.mode === 'azure') {
-      const [paid_evidence, cap, budget] = await paid_configuration(response, Boolean(jingle_estimate));
+      const paid_evidence = await paid_configuration(response, Boolean(jingle));
       evidence = paid_evidence;
-      const per_brief = Object.fromEntries(selected.map(({ brief, text }) => [brief.brief_id, cost_for(text, paid_evidence).toString()]));
-      const estimate = Object.values(per_brief).reduce((total, value) => total.add(value), new Decimal(0));
-      if (estimate.gt(cap)) throw new HttpError(409, 'Per-run Speech cap exceeded');
-      if (jingle_estimate) {
-        if (estimate.gt(jingle_estimate.speech_max_usd)) throw new HttpError(409, 'Speech cost exceeds the generation estimate');
-      } else {
+      const per_brief = Object.fromEntries(selected.map(({ brief, text }) => [brief.brief_id, cost_for(text, paid_evidence)?.toString() ?? null]));
+      const estimate = cost_for(selected.map(({ text }) => text).join(''), paid_evidence);
+      if (!jingle) {
         if (!payload.confirmation) throw new HttpError(409, 'Explicit Speech confirmation is required');
         const fingerprint = render_fingerprint(selected);
         if (payload.confirmation.input_fingerprint !== fingerprint) {
           throw new HttpError(409, 'Speech confirmation does not match brief and lyric contents');
         }
         if (JSON.stringify(payload.confirmation.brief_ids) !== JSON.stringify(brief_ids)) throw new HttpError(409, 'Speech confirmation does not match briefs');
-        if (!decimal(payload.confirmation.estimated_cost_usd).eq(estimate)) throw new HttpError(409, 'Speech confirmation does not match the server estimate');
       }
       reservation = {
         run_id, attempt_id: randomUUID(), owner, brief_ids, per_brief_estimates: per_brief,
         estimated_cost_usd: estimate, submitted_characters: selected.reduce((sum, { text }) => sum + text.length, 0),
-        total_budget_usd: budget, evidence, issuer, jingle_estimate,
+        evidence, issuer, jingle: Boolean(jingle), jingle_estimate: jingle?.estimate,
       };
     }
     // Recheck after asynchronous entitlement validation, then set before the next await.
@@ -1297,7 +1256,7 @@ export function create_app(options: CreateAppOptions = {}): Express {
                   if (typeof component === 'object' && component !== null && component.component === 'script') {
                     component.origin = `Selected screened lyric option ${lyric_source.option_id}`;
                   }
-                  if (jingle_estimate) {
+                  if (jingle) {
                     row.disclosure = 'AI-composed music with screened AI lyrics and a synthetic Azure voice; review demo, not a broadcast master.';
                   }
                 }
@@ -1335,27 +1294,23 @@ export function create_app(options: CreateAppOptions = {}): Express {
     response.json(await render_selection(parse(RenderRequest, request.body), response));
   });
 
-  async function jingle_quote(response: Response): Promise<JingleEstimate> {
+  async function jingle_readiness(response: Response): Promise<SpeechEvidence> {
     if ((source.LYRIC_ENABLED ?? 'false').trim().toLowerCase() !== 'true') {
       throw new HttpError(409, 'AI lyrics and music are disabled.');
     }
     if (!lyric_settings() && (!options.jingle_direction || !options.score_composer)) {
       throw new HttpError(503, 'AI lyrics and music are not configured.');
     }
-    const [evidence, speech_cap, speech_budget] = await paid_configuration(response, true);
+    return paid_configuration(response, true);
+  }
+
+  function jingle_quote(evidence: SpeechEvidence): JingleEstimate | null {
     const speech = cost_for(' '.repeat(JINGLE_VOICE_MAX_CHARACTERS), evidence);
-    if (speech.gt(speech_cap)) throw new HttpError(409, 'The voice estimate exceeds the server spending limit.');
     const budget = lyric_budget(source);
     const writing = lyric_allowance('jingle_write', budget).cost;
     const composing = lyric_allowance('compose', budget).cost;
-    if (writing.gt(budget.per_action) || composing.gt(budget.per_action)) {
-      throw new HttpError(409, 'The AI estimate exceeds the server spending limit.');
-    }
+    if (speech === null || writing === null || composing === null) return null;
     const ai = writing.plus(composing);
-    const store = await storage();
-    await store.check_jingle_text_budget(ai, budget.total);
-    await store.check_jingle_speech_budget(speech, speech_budget);
-    await store.check_user_jingle_budget(identity(response).subject, ai.plus(speech));
     return {
       model_and_safety_max_usd: ai.toFixed(), speech_max_usd: speech.toFixed(), total_max_usd: ai.plus(speech).toFixed(),
     };
@@ -1364,18 +1319,25 @@ export function create_app(options: CreateAppOptions = {}): Express {
   app.get('/api/jingles', ...authorized('renders.read'), async (_request, response) => {
     let estimate = null;
     let unavailable_reason = null;
-    try { estimate = await jingle_quote(response); }
+    let generation_available = false;
+    try {
+      const evidence = await jingle_readiness(response);
+      generation_available = true;
+      estimate = jingle_quote(evidence);
+    }
     catch (error) {
-      if (error instanceof CloudFailure) unavailable_reason = 'AI generation or its spending limits are not configured.';
+      if (error instanceof CloudFailure) unavailable_reason = 'AI generation is not configured.';
       else if (error instanceof HttpError || error instanceof StorageConflict) unavailable_reason = error.message;
       else throw error;
     }
     const runs = (await (await storage()).list_runs(identity(response).subject)).flatMap(run => {
-      if (run.attempt?.jingle_estimate) return [public_run(run)];
+      if (run.attempt?.jingle || run.attempt?.jingle_estimate) return [public_run(run)];
       if (run.attempt && run.attempt.status !== 'reconciled') return [public_run({ ...run, outputs: [] })];
       return [];
     });
-    response.json({ estimate, unavailable_reason, runs });
+    response.json({ generation_available, estimate, unavailable_reason,
+      estimate_unavailable_reason: generation_available && estimate === null
+        ? 'Provider pricing is missing or invalid. Estimates are unavailable; provider charges still apply.' : null, runs });
   });
 
   app.get('/api/jingles/:id/progress', ...authorized('renders.read'), (request, response) => {
@@ -1464,9 +1426,9 @@ export function create_app(options: CreateAppOptions = {}): Express {
       await persist(stage, 'running');
     };
     try {
-      const estimate = await jingle_quote(response);
+      const estimate = jingle_quote(await jingle_readiness(response));
       const backend = await paid_lyric_backend('jingle_write', identity(response).subject);
-      record_step('brief', 'AI, Speech and user budget checks passed.');
+      record_step('brief', 'AI and Speech readiness checks passed.');
       await set_stage('lyrics');
       const direction = parse(JingleDirection, await (options.jingle_direction
         ? options.jingle_direction(description)
@@ -1542,7 +1504,7 @@ export function create_app(options: CreateAppOptions = {}): Express {
         ...selection, mode: 'azure',
         lyric_selections: [{ brief_id, option_id: saved.option_id }],
         composition_selections: [{ brief_id, job_id: score.body.job_id }],
-      }, response, estimate, async stage => {
+      }, response, { estimate }, async stage => {
         if (stage === 'voice') record_step('voice', `Speech input: ${speech_characters} characters.`);
         else record_step('voice', `Speech synthesis completed; ${speech_characters} input characters.`);
         await set_stage(stage);

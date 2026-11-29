@@ -5,49 +5,6 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import App from './App'
 import type { AccessRequestStatus, JingleDiagnostic, JingleHistory, JingleProgress } from './types'
 
-type MockLyricEvent = {
-  event_id: string
-  reservation_id: string
-  event_type: 'settled' | 'corrected' | 'reopened'
-  previous_status: 'pending' | 'settled'
-  new_status: 'pending' | 'settled'
-  previous_actual_usd: string | null
-  new_actual_usd: string | null
-  actor_issuer: string
-  actor_subject: string
-  evidence_reference: string | null
-  reason: string
-  created_at: string
-}
-type MockLyricReservation = {
-  reservation_id: string
-  action: 'discuss' | 'write' | 'options'
-  owner: string | null
-  reserved_usd: string
-  settlement_status: 'pending' | 'settled'
-  actual_cost_usd: string | null
-  evidence_reference: string | null
-  settled_by: { issuer: string; subject: string } | null
-  settled_at: string | null
-  created_at: string
-  events: MockLyricEvent[]
-}
-
-// jsdom does not implement dialog methods; native keyboard behavior is checked in the browser.
-const dialogTriggers = new WeakMap<HTMLDialogElement, HTMLElement>()
-Object.defineProperties(HTMLDialogElement.prototype, {
-  showModal: { configurable: true, value(this: HTMLDialogElement) {
-    const active = document.activeElement
-    if (active instanceof HTMLElement) dialogTriggers.set(this, active)
-    this.open = true
-    this.querySelector('input')?.focus()
-  } },
-  close: { configurable: true, value(this: HTMLDialogElement) {
-    this.open = false
-    dialogTriggers.get(this)?.focus()
-  } },
-})
-
 const account = { homeAccountId: 'home', environment: 'example.test', tenantId: 'tenant', username: 'operator@example.test', localAccountId: 'local' }
 const estimate = { model_and_safety_max_usd: '0.03', speech_max_usd: '0.02', total_max_usd: '0.05' }
 const output = {
@@ -74,9 +31,8 @@ function installMocks(options: {
   progressSnapshot?: (generated: boolean) => JingleProgress
   failRefreshAfterGenerate?: boolean
   email?: string | null
-  failBudgetSave?: boolean
   failBudgetLoad?: boolean
-  failLyricAction?: boolean
+  incompleteUsage?: boolean
   diagnosticResponse?: 'found' | 'missing' | 'error'
   diagnosticStatus?: JingleDiagnostic['status']
   diagnosticReasons?: JingleDiagnostic['failure_reasons']
@@ -86,7 +42,7 @@ function installMocks(options: {
 } = {}) {
   let denied = Boolean(options.denied)
   let status = options.status ?? 'none'
-  let history: JingleHistory = options.history ?? { estimate, unavailable_reason: null, runs: [] }
+  let history: JingleHistory = options.history ?? { generation_available: true, estimate, unavailable_reason: null, estimate_unavailable_reason: null, runs: [] }
   let generated = false
   let requests = [{ request_id: 'request-1', subject: 'requester-1', email: options.email === undefined ? 'requester@example.test' : options.email, created_at: '2026-11-18T12:00:00Z' }]
   const users = [
@@ -94,34 +50,17 @@ function installMocks(options: {
     { issuer: 'https://identity.example.test/tenant/v2.0', subject: 'current-user', enabled: true, admin: true, paid_speech: true },
   ]
   const balance = {
-    limit_usd: '5', charged_usd: '1.25', remaining_usd: '3.75',
+    budget_enforced: false, limit_usd: null, charged_usd: '1.25', remaining_usd: null,
+    estimated_usage_usd: '1.25', known_estimated_usage_usd: '1.25', unknown_estimate_count: 0,
     lyric_reserved_usd: '0.62', lyric_actual_usd: '0.05',
   }
-  const lyricReservations: MockLyricReservation[] = [
-    {
-      reservation_id: 'reservation-pending', action: 'write', owner: 'current-user', reserved_usd: '0.62',
-      settlement_status: 'pending', actual_cost_usd: null, evidence_reference: null, settled_by: null, settled_at: null,
-      created_at: '2026-11-18T12:00:00Z', events: [],
-    },
-    {
-      reservation_id: 'reservation-settled', action: 'discuss', owner: 'current-user', reserved_usd: '0.2',
-      settlement_status: 'settled', actual_cost_usd: '0.05', evidence_reference: 'TEST-ONLY verified reference',
-      settled_by: { issuer: users[0]!.issuer, subject: 'current-user' }, settled_at: '2026-11-18T12:30:00Z',
-      created_at: '2026-11-18T11:00:00Z', events: [{
-        event_id: 'event-settled', reservation_id: 'reservation-settled', event_type: 'settled',
-        previous_status: 'pending', new_status: 'settled', previous_actual_usd: null, new_actual_usd: '0.05',
-        actor_issuer: users[0]!.issuer, actor_subject: 'current-user',
-        evidence_reference: 'TEST-ONLY verified reference', reason: 'Verified lyric cost',
-        created_at: '2026-11-18T12:30:00Z',
-      }],
-    },
-  ]
   const budgets = {
-    text: { limit_usd: '20', charged_usd: '1', remaining_usd: '19', lyric_reserved_usd: '0.62', lyric_actual_usd: '0.05' },
-    speech: { limit_usd: '10', charged_usd: '0.25', remaining_usd: '9.75' },
+    text: { ...balance, estimated_usage_usd: options.incompleteUsage ? null : '1', known_estimated_usage_usd: '1',
+      unknown_estimate_count: options.incompleteUsage ? 2 : 0 },
+    speech: { ...balance, estimated_usage_usd: '0.25' },
     actuals: { speech_usd: '0.1', ai_usd: '0', unreconciled_speech_attempts: 1 },
     unattributed_text_usd: '0.5',
-    lyric_reservations: lyricReservations,
+    lyric_reservations: [],
     users: users.map(user => ({ issuer: user.issuer, subject: user.subject, ...balance })),
   }
   const logoutPopup = vi.fn(async () => undefined)
@@ -149,71 +88,11 @@ function installMocks(options: {
       if (denied) return Response.json({ detail: 'Application access denied' }, { status: 403 })
       return Response.json({ issuer: users[0]!.issuer, subject: 'current-user', admin: options.admin !== false, paid_speech: false })
     }
-    if (path === '/api/budget') return Response.json(balance)
+    if (path === '/api/budget') return Response.json({ detail: 'Retired test dependency' }, { status: 503 })
     if (path === '/api/admin/budgets') {
-      if (init?.method === 'PUT') {
-        if (options.failBudgetSave) return Response.json({ detail: 'Administrator access is required' }, { status: 403 })
-        const body = JSON.parse(String(init.body)) as { scope: 'user' | 'text' | 'speech'; owner?: string; limit_usd: string }
-        const target = body.scope === 'user' ? budgets.users.find(user => user.subject === body.owner)! : budgets[body.scope]
-        target.limit_usd = body.limit_usd
-        return Response.json({ status: 'updated' })
-      }
+      if (init?.method === 'PUT') return Response.json({ detail: 'Budget limits retired' }, { status: 410 })
       if (options.failBudgetLoad) return Response.json({ detail: 'Persistent storage is unavailable' }, { status: 503 })
       return Response.json(budgets)
-    }
-    if (/^\/api\/admin\/lyric-reservations\/[^/]+\/(?:settle|correct|reopen)$/.test(path)) {
-      if (options.failLyricAction) return Response.json({ detail: 'Billing evidence could not be verified' }, { status: 409 })
-      const [, , , , reservationId, action] = path.split('/')
-      const reservation = lyricReservations.find(item => item.reservation_id === reservationId)
-      if (!reservation) return Response.json({ detail: 'Lyric reservation was not found' }, { status: 404 })
-      const body = JSON.parse(String(init?.body)) as { actual_cost_usd?: string; evidence_reference?: string; reason: string }
-      const previousStatus = reservation.settlement_status
-      const previousActual = reservation.actual_cost_usd
-      const oldEffective = previousStatus === 'pending' ? Number(reservation.reserved_usd) : Number(previousActual)
-      if (action === 'settle' || action === 'correct') {
-        reservation.settlement_status = 'settled'
-        reservation.actual_cost_usd = body.actual_cost_usd ?? '0'
-        reservation.evidence_reference = body.evidence_reference ?? null
-        reservation.settled_by = { issuer: users[0]!.issuer, subject: 'current-user' }
-        reservation.settled_at = new Date().toISOString()
-      } else {
-        reservation.settlement_status = 'pending'
-        reservation.actual_cost_usd = null
-        reservation.evidence_reference = null
-        reservation.settled_by = null
-        reservation.settled_at = null
-      }
-      const newEffective = reservation.settlement_status === 'pending'
-        ? Number(reservation.reserved_usd) : Number(reservation.actual_cost_usd)
-      const delta = newEffective - oldEffective
-      const adjust = (target: { charged_usd: string; remaining_usd: string | null }) => {
-        target.charged_usd = (Number(target.charged_usd) + delta).toFixed(2)
-        if (target.remaining_usd !== null) target.remaining_usd = (Number(target.remaining_usd) - delta).toFixed(2)
-      }
-      adjust(budgets.text)
-      adjust(balance)
-      for (const user of budgets.users) if (user.subject === 'current-user') adjust(user)
-      budgets.text.lyric_reserved_usd = lyricReservations
-        .filter(item => item.settlement_status === 'pending').reduce((total, item) => total + Number(item.reserved_usd), 0).toFixed(2)
-      budgets.text.lyric_actual_usd = lyricReservations
-        .filter(item => item.settlement_status === 'settled').reduce((total, item) => total + Number(item.actual_cost_usd), 0).toFixed(2)
-      balance.lyric_reserved_usd = budgets.text.lyric_reserved_usd
-      balance.lyric_actual_usd = budgets.text.lyric_actual_usd
-      const user = budgets.users.find(item => item.subject === 'current-user')
-      if (user) {
-        user.lyric_reserved_usd = budgets.text.lyric_reserved_usd
-        user.lyric_actual_usd = budgets.text.lyric_actual_usd
-      }
-      reservation.events.push({
-        event_id: `event-${reservation.events.length + 1}`, reservation_id: reservation.reservation_id,
-        event_type: action === 'settle' ? 'settled' : action === 'correct' ? 'corrected' : 'reopened',
-        previous_status: previousStatus, new_status: reservation.settlement_status,
-        previous_actual_usd: previousActual, new_actual_usd: reservation.actual_cost_usd,
-        actor_issuer: users[0]!.issuer, actor_subject: 'current-user',
-        evidence_reference: reservation.settlement_status === 'pending' ? null : body.evidence_reference ?? null,
-        reason: body.reason, created_at: new Date().toISOString(),
-      })
-      return Response.json({ reservation })
     }
     if (path === '/api/access-requests') {
       if (init?.method === 'POST') status = 'pending'
@@ -224,7 +103,7 @@ function installMocks(options: {
       if (init?.method === 'POST') {
         await options.waitForGeneration
         generated = true
-        history = { estimate: null, unavailable_reason: 'Awaiting reconciliation', runs: [run] }
+        history = { generation_available: true, estimate: null, unavailable_reason: null, estimate_unavailable_reason: 'Pricing unavailable', runs: [run] }
         return options.failGenerate ? Response.json({ detail: 'Provider failed' }, {
           status: 502, headers: { 'X-Earwyrm-Diagnostic-Id': 'a08940a6-6b20-42b0-98ab-66b98b51e013' },
         }) : Response.json(run)
@@ -239,7 +118,7 @@ function installMocks(options: {
       return Response.json({ stage: options.progressStage(), stage_durations_ms: {}, current_stage_elapsed_ms: null })
     }
     if (path === '/api/attempts/attempt-1/reconcile') {
-      history = { estimate, unavailable_reason: null, runs: [{ ...run, attempt: { ...run.attempt, status: 'reconciled', actual_cost_usd: '0.015', jingle_ai_actual_cost_usd: '0.025' } }] }
+      history = { generation_available: true, estimate, unavailable_reason: null, estimate_unavailable_reason: null, runs: [{ ...run, attempt: { ...run.attempt, status: 'reconciled', actual_cost_usd: '0.015', jingle_ai_actual_cost_usd: '0.025' } }] }
       return Response.json({ status: 'reconciled' })
     }
     if (path === '/api/outputs/output-1/audio') return new Response(new Blob(['audio'], { type: 'audio/wav' }))
@@ -257,6 +136,7 @@ function installMocks(options: {
         failure_reasons: options.diagnosticReasons ?? null,
         provider_events: options.noProviderEvents ? [] : options.providerEvents ?? [{ stage: 'score', operation: 'compose_score', http_status: 400, error_code: 'unsupported_parameter', parameter: 'max_completion_tokens', request_id: null }],
       })
+
     }
     if (path === '/api/admin/access-requests/request-1/decision') {
       const request = requests[0]
@@ -283,6 +163,31 @@ afterEach(() => {
 })
 
 describe('Jingle workspace', () => {
+  it('allows unpriced generation despite historical unknown usage but blocks an active submission', async () => {
+    const user = userEvent.setup()
+    let finish!: () => void
+    const pending = new Promise<void>(resolve => { finish = resolve })
+    const unpriced = { ...run, attempt: { ...run.attempt, jingle: true, jingle_estimate: null, estimated_cost_usd: null, status: 'failed_or_unknown' } }
+    const { fetchMock } = installMocks({ history: {
+      generation_available: true, estimate: null, unavailable_reason: null, estimate_unavailable_reason: 'Pricing unavailable', runs: [unpriced],
+    }, waitForGeneration: pending })
+    render(<App />)
+    await signIn(user)
+    expect(await screen.findByText('Estimated cost: Unavailable · Speech estimate after generation: Unavailable')).toBeVisible()
+    expect(screen.getByRole('button', { name: 'Load protected audio' })).toBeVisible()
+    await user.type(screen.getByLabelText('Describe your jingle'), 'An original bike shop ad')
+    const generate = screen.getByRole('button', { name: 'Generate jingle' })
+    expect(generate).toBeEnabled()
+    await user.click(generate)
+    expect(generate).toBeDisabled()
+    await user.click(generate)
+    expect(fetchMock.mock.calls.filter(([input, init]) => String(input).endsWith('/api/jingles') && init?.method === 'POST')).toHaveLength(1)
+    finish()
+    await waitFor(() => expect(screen.getByLabelText('Describe your jingle')).toHaveValue(''))
+    await user.type(screen.getByLabelText('Describe your jingle'), 'Another original bike shop ad')
+    await waitFor(() => expect(generate).toBeEnabled())
+  })
+
   it.each([
     ['0', '0.00'],
     ['0.000000000001', '0.01'],
@@ -293,14 +198,14 @@ describe('Jingle workspace', () => {
     const user = userEvent.setup()
     const preciseEstimate = { model_and_safety_max_usd: raw, speech_max_usd: raw, total_max_usd: raw }
     installMocks({ history: {
-      estimate: preciseEstimate, unavailable_reason: null,
+      generation_available: true, estimate: preciseEstimate, unavailable_reason: null, estimate_unavailable_reason: null,
       runs: [{ ...run, attempt: { ...run.attempt, jingle_estimate: preciseEstimate, estimated_cost_usd: raw, actual_cost_usd: '0.015', jingle_ai_actual_cost_usd: '0.025' } }],
     } })
     render(<App />)
     await signIn(user)
-    expect(await screen.findByText(`Maximum estimated cost: $${displayed}`)).toBeVisible()
+    expect(await screen.findByText(`Estimated cost: $${displayed}`)).toBeVisible()
     expect(screen.getByText(`AI and safety: $${displayed} · Speech: $${displayed}. Hosting is not included.`)).toBeVisible()
-    expect(screen.getByText(`Estimated max: $${displayed} · Speech estimate after generation: $${displayed}`)).toBeVisible()
+    expect(screen.getByText(`Estimated cost: $${displayed} · Speech estimate after generation: $${displayed}`)).toBeVisible()
     await user.click(screen.getByText('Attempt attempt-1 · awaiting_reconciliation'))
     expect(screen.getByText(`Speech estimate: $${displayed}`)).toBeVisible()
     expect(screen.getByText('Actual cost: $0.040 (AI services and Speech; hosting excluded)')).toBeVisible()
@@ -312,7 +217,7 @@ describe('Jingle workspace', () => {
     vi.stubGlobal('URL', Object.assign(URL, { createObjectURL: vi.fn(() => 'blob:audio'), revokeObjectURL: vi.fn() }))
     render(<App />)
     await signIn(user)
-    expect(await screen.findByText('Maximum estimated cost: $0.05')).toBeVisible()
+    expect(await screen.findByText('Estimated cost: $0.05')).toBeVisible()
     expect(screen.getByText(/Generate starts paid provider calls/)).toBeVisible()
     const prompt = screen.getByLabelText('Describe your jingle')
     expect(prompt).toHaveAttribute('maxLength', '400')
@@ -467,10 +372,10 @@ describe('Jingle workspace', () => {
 
   it('explains service unavailability without offering a paid action', async () => {
     const user = userEvent.setup()
-    installMocks({ history: { estimate: null, unavailable_reason: 'Budget exhausted', runs: [] } })
+    installMocks({ history: { generation_available: false, estimate: null, unavailable_reason: 'Speech is disabled', estimate_unavailable_reason: null, runs: [] } })
     render(<App />)
     await signIn(user)
-    expect(await screen.findByText('Generation unavailable: Budget exhausted')).toBeVisible()
+    expect(await screen.findByText('Generation unavailable: Speech is disabled')).toBeVisible()
     await user.type(screen.getByLabelText('Describe your jingle'), 'Bike shop')
     expect(screen.getByRole('button', { name: 'Generate jingle' })).toBeDisabled()
   })
@@ -478,7 +383,7 @@ describe('Jingle workspace', () => {
   it('reconciles verified costs and never plays legacy seeded outputs', async () => {
     const user = userEvent.setup()
     const legacy = { ...run, run_id: 'legacy', attempt: { attempt_id: 'attempt-legacy', status: 'failed_or_unknown', estimated_cost_usd: '0.1' }, outputs: [output] }
-    const { fetchMock } = installMocks({ history: { estimate: null, unavailable_reason: 'Awaiting reconciliation', runs: [run, legacy] } })
+    const { fetchMock } = installMocks({ history: { generation_available: true, estimate: null, unavailable_reason: null, estimate_unavailable_reason: 'Pricing unavailable', runs: [run, legacy] } })
     render(<App />)
     await signIn(user)
     expect(await screen.findByText('Earlier Speech attempt')).toBeVisible()
@@ -497,7 +402,7 @@ describe('Jingle workspace', () => {
 
   it('allows review and protected evidence for generated output', async () => {
     const user = userEvent.setup()
-    const { fetchMock } = installMocks({ history: { estimate, unavailable_reason: null, runs: [run] } })
+    const { fetchMock } = installMocks({ history: { generation_available: true, estimate, unavailable_reason: null, estimate_unavailable_reason: null, runs: [run] } })
     render(<App />)
     await signIn(user)
     await user.click(await screen.findByText('Review and evidence'))
@@ -513,7 +418,7 @@ describe('Jingle workspace', () => {
   it('omits optional AI cost when reconciling a legacy attempt', async () => {
     const user = userEvent.setup()
     const legacy = { ...run, attempt: { attempt_id: 'attempt-1', status: 'awaiting_reconciliation', estimated_cost_usd: '0.02' }, outputs: [] }
-    const { fetchMock } = installMocks({ history: { estimate: null, unavailable_reason: 'Awaiting reconciliation', runs: [legacy] } })
+    const { fetchMock } = installMocks({ history: { generation_available: true, estimate: null, unavailable_reason: null, estimate_unavailable_reason: 'Pricing unavailable', runs: [legacy] } })
     render(<App />)
     await signIn(user)
     await user.click(await screen.findByText('Attempt attempt-1 · awaiting_reconciliation'))
@@ -620,177 +525,36 @@ describe('Authentication and access administration', () => {
     expect(screen.getByText('No provider evidence was recorded.')).toBeVisible()
   })
 
-  it('shows pending lyric reserves separately from administrator-recorded verified actuals', async () => {
+  it('shows informational usage and actuals without allowance or settlement controls', async () => {
     const user = userEvent.setup()
-    installMocks()
+    const { fetchMock } = installMocks({ incompleteUsage: true })
     render(<App />)
     await signIn(user)
-    expect(await screen.findByText(/Lyric reserve: \$0\.62\. Administrator-recorded verified lyric actual: \$0\.05\./)).toBeVisible()
+    expect(screen.queryByText(/Lifetime allowance/)).not.toBeInTheDocument()
+    expect(fetchMock.mock.calls.some(([input]) => String(input).endsWith('/api/budget'))).toBe(false)
     await user.click(screen.getByRole('button', { name: 'Manage access' }))
-    await user.click(screen.getByRole('button', { name: 'Budgets and usage' }))
-    expect(await screen.findByRole('heading', { name: 'Lyric reservations' })).toBeVisible()
-    const pending = screen.getAllByRole('listitem').find(item => item.textContent?.includes('reservation-pending'))
-    const settled = screen.getAllByRole('listitem').find(item => item.textContent?.includes('reservation-settled'))
-    expect(pending).toBeVisible()
-    expect(pending).toHaveTextContent('Pending')
-    expect(pending).toHaveTextContent('Reserved $0.62')
-    expect(settled).toBeVisible()
-    expect(settled).toHaveTextContent('Settled')
-    expect(settled).toHaveTextContent('Administrator-recorded actual $0.05')
-    expect(settled).toHaveTextContent('Current actual: $0.05')
-    expect(within(pending!).getByRole('button', { name: 'Record verified lyric cost' })).toBeVisible()
-    expect(within(settled!).getByRole('button', { name: 'Correct recorded cost' })).toBeVisible()
-    expect(within(settled!).getByRole('button', { name: 'Reopen reservation' })).toBeVisible()
-  })
-
-  it('settles, corrects, and reopens lyric reservations while refreshing remaining budget', async () => {
-    const user = userEvent.setup()
-    const { fetchMock } = installMocks()
-    render(<App />)
-    await signIn(user)
-    await user.click(screen.getByRole('button', { name: 'Manage access' }))
-    await user.click(screen.getByRole('button', { name: 'Budgets and usage' }))
-    await screen.findByRole('heading', { name: 'Lyric reservations' })
-    const settlementForm = screen.getByRole('form', { name: 'Settle lyric reservation reservation-pending' })
-    await user.type(within(settlementForm).getByLabelText('Verified actual lyric cost (USD)'), '0.04')
-    await user.type(within(settlementForm).getByLabelText('Billing evidence reference'), 'TEST-ONLY meter record')
-    await user.type(within(settlementForm).getByLabelText('Settlement reason'), 'Verified lyric-call cost')
-    await user.click(screen.getByRole('button', { name: 'Record verified lyric cost' }))
-    await user.click(screen.getByRole('button', { name: 'Workspace' }))
-    expect(await screen.findByText(/Lifetime allowance: \$5\. Charged or reserved: \$0\.67\. Remaining: \$4\.33\./)).toBeVisible()
-    const settlementCall = fetchMock.mock.calls.find(([input]) => String(input).endsWith('/reservation-pending/settle'))
-    expect(JSON.parse(String(settlementCall?.[1]?.body))).toEqual({
-      actual_cost_usd: '0.04', evidence_reference: 'TEST-ONLY meter record', reason: 'Verified lyric-call cost',
-    })
-
-    await user.click(screen.getByRole('button', { name: 'Manage access' }))
-    await screen.findByRole('heading', { name: 'Lyric reservations' })
-    const correctionForm = screen.getByRole('form', { name: 'Correct lyric reservation reservation-pending' })
-    await user.type(within(correctionForm).getByLabelText('Corrected actual lyric cost (USD)'), '0.03')
-    await user.type(within(correctionForm).getByLabelText('Replacement billing evidence reference'), 'TEST-ONLY corrected meter')
-    await user.type(within(correctionForm).getByLabelText('Correction reason'), 'Corrected after review')
-    await user.click(within(correctionForm).getByRole('button', { name: 'Correct recorded cost' }))
-    await user.click(screen.getByRole('button', { name: 'Workspace' }))
-    expect(await screen.findByText(/Lifetime allowance: \$5\. Charged or reserved: \$0\.66\. Remaining: \$4\.34\./)).toBeVisible()
-
-    await user.click(screen.getByRole('button', { name: 'Manage access' }))
-    await screen.findByRole('heading', { name: 'Lyric reservations' })
-    const reopenForm = screen.getByRole('form', { name: 'Reopen lyric reservation reservation-pending' })
-    await user.type(within(reopenForm).getByLabelText('Reopening reason'), 'Evidence needs another review')
-    await user.click(within(reopenForm).getByRole('button', { name: 'Reopen reservation' }))
-    await user.click(screen.getByRole('button', { name: 'Workspace' }))
-    expect(await screen.findByText(/Lifetime allowance: \$5\. Charged or reserved: \$1\.25\. Remaining: \$3\.75\./)).toBeVisible()
-    const reopenCall = fetchMock.mock.calls.find(([input]) => String(input).endsWith('/reservation-pending/reopen'))
-    expect(JSON.parse(String(reopenCall?.[1]?.body))).toEqual({ reason: 'Evidence needs another review' })
-    const workspace = screen.getByRole('region', { name: 'Create a jingle' })
-    expect(within(workspace).getByText(/Lyric reserve: \$0\.62\./)).toBeVisible()
-  })
-
-  it('retains settlement inputs and shows the server error when evidence is rejected', async () => {
-    const user = userEvent.setup()
-    installMocks({ failLyricAction: true })
-    render(<App />)
-    await signIn(user)
-    await user.click(screen.getByRole('button', { name: 'Manage access' }))
-    await user.click(screen.getByRole('button', { name: 'Budgets and usage' }))
-    await screen.findByRole('heading', { name: 'Lyric reservations' })
-    const form = screen.getByRole('form', { name: 'Settle lyric reservation reservation-pending' })
-    await user.type(within(form).getByLabelText('Verified actual lyric cost (USD)'), '0.04')
-    await user.type(within(form).getByLabelText('Billing evidence reference'), 'TEST-ONLY unverified reference')
-    await user.type(within(form).getByLabelText('Settlement reason'), 'Needs verification')
-    await user.click(screen.getByRole('button', { name: 'Record verified lyric cost' }))
-    expect(await screen.findByRole('alert')).toHaveTextContent('Billing evidence could not be verified')
-    expect(within(form).getByLabelText('Verified actual lyric cost (USD)')).toHaveValue('0.04')
-    expect(within(form).getByLabelText('Billing evidence reference')).toHaveValue('TEST-ONLY unverified reference')
-    expect(within(form).getByLabelText('Settlement reason')).toHaveValue('Needs verification')
-  })
-
-  it('opens the AI budget dialog by keyboard and cancels without saving', async () => {
-    const user = userEvent.setup()
-    const { fetchMock } = installMocks()
-    render(<App />)
-    await signIn(user)
-    await user.click(screen.getByRole('button', { name: 'Manage access' }))
-    await user.click(screen.getByRole('button', { name: 'Budgets and usage' }))
-    const edit = await screen.findByRole('button', { name: 'Edit AI budget' })
+    await user.click(screen.getByRole('button', { name: 'Usage' }))
+    expect(await screen.findByText('Estimate unavailable (2 unknown entries). Known subtotal: $1.')).toBeVisible()
+    expect(screen.getByText('Recorded lyric actuals: $0.05.')).toBeVisible()
+    expect(screen.queryByRole('button', { name: /Edit .*budget/ })).not.toBeInTheDocument()
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
-    edit.focus()
-    await user.keyboard('{Enter}')
-    const dialog = screen.getByRole('dialog', { name: 'Edit budget limit' })
-    expect(dialog).toHaveAccessibleDescription('Editing: Shared AI and safety')
-    const amount = within(dialog).getByRole('textbox', { name: 'Budget limit (USD)' })
-    expect(amount).toHaveValue('20')
-    expect(amount).toHaveFocus()
-    await user.clear(amount)
-    await user.type(amount, '21')
-    await user.click(within(dialog).getByRole('button', { name: 'Cancel' }))
-    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
-    expect(edit).toHaveFocus()
+    expect(screen.queryByRole('button', { name: 'Record verified lyric cost' })).not.toBeInTheDocument()
     expect(fetchMock.mock.calls.some(([, init]) => init?.method === 'PUT')).toBe(false)
-    await user.click(edit)
-    expect(screen.getByRole('textbox', { name: 'Budget limit (USD)' })).toHaveValue('20')
-    await user.keyboard('{Escape}')
-    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
-    expect(edit).toHaveFocus()
   })
 
-  it('displays the lifetime balance and saves an exact per-user allowance without changing usage', async () => {
-    const user = userEvent.setup()
-    const { fetchMock } = installMocks()
-    render(<App />)
-    await signIn(user)
-    expect(await screen.findByText(/Lifetime allowance: \$5.*Remaining: \$3.75/)).toBeVisible()
-    await user.click(screen.getByRole('button', { name: 'Manage access' }))
-    await user.click(screen.getByRole('button', { name: 'Budgets and usage' }))
-    await user.click(await screen.findByRole('button', { name: 'Edit budget for existing-user' }))
-    expect(screen.getByText('Editing: Lifetime allowance for existing-user')).toBeVisible()
-    await user.clear(screen.getByLabelText('Budget limit (USD)'))
-    await user.type(screen.getByLabelText('Budget limit (USD)'), '12.500000000001')
-    await user.click(screen.getByRole('button', { name: 'Save budget limit' }))
-    expect(await screen.findByText('Budget limit saved. Existing usage has not changed.')).toBeVisible()
-    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Edit budget for existing-user' })).toHaveFocus()
-    const call = fetchMock.mock.calls.find(([input, init]) => String(input).endsWith('/api/admin/budgets') && init?.method === 'PUT')
-    expect(JSON.parse(String(call?.[1]?.body))).toEqual({ scope: 'user', owner: 'existing-user', limit_usd: '12.500000000001' })
-    expect(screen.getByText(/limit \$12.500000000001; charged or reserved \$1.25/)).toBeVisible()
-    await user.click(screen.getByRole('button', { name: 'Edit Speech budget' }))
-    await user.clear(screen.getByLabelText('Budget limit (USD)'))
-    await user.type(screen.getByLabelText('Budget limit (USD)'), '0')
-    await user.click(screen.getByRole('button', { name: 'Save budget limit' }))
-    await waitFor(() => expect(fetchMock.mock.calls.filter(([input, init]) => String(input).endsWith('/api/admin/budgets') && init?.method === 'PUT')).toHaveLength(2))
-    const last = fetchMock.mock.calls.filter(([input, init]) => String(input).endsWith('/api/admin/budgets') && init?.method === 'PUT').at(-1)
-    expect(JSON.parse(String(last?.[1]?.body))).toEqual({ scope: 'speech', limit_usd: '0' })
-  })
-
-  it('surfaces a rejected budget save without claiming success or dropping the entered value', async () => {
-    const user = userEvent.setup()
-    installMocks({ failBudgetSave: true })
-    render(<App />)
-    await signIn(user)
-    await user.click(await screen.findByRole('button', { name: 'Manage access' }))
-    await user.click(screen.getByRole('button', { name: 'Budgets and usage' }))
-    await user.click(await screen.findByRole('button', { name: 'Edit AI budget' }))
-    const dialog = screen.getByRole('dialog', { name: 'Edit budget limit' })
-    const input = await screen.findByLabelText('Budget limit (USD)')
-    await user.clear(input)
-    await user.type(input, '25')
-    await user.click(screen.getByRole('button', { name: 'Save budget limit' }))
-    expect(await within(dialog).findByRole('alert')).toHaveTextContent('Administrator access is required')
-    expect(input).toHaveValue('25')
-    expect(screen.queryByText('Budget limit saved. Existing usage has not changed.')).not.toBeInTheDocument()
-  })
-
-  it('offers retry rather than showing zero when budget loading fails', async () => {
+  it('isolates unavailable usage from workspace and access loading and offers retry', async () => {
     const user = userEvent.setup()
     installMocks({ failBudgetLoad: true })
     render(<App />)
     await signIn(user)
     await user.click(await screen.findByRole('button', { name: 'Manage access' }))
-    await user.click(screen.getByRole('button', { name: 'Budgets and usage' }))
+    await user.click(screen.getByRole('button', { name: 'Usage' }))
     expect(await screen.findByRole('alert')).toHaveTextContent('Persistent storage is unavailable')
-    expect(screen.getByText('Budget data has not loaded. Use Refresh budgets to retry.')).toBeVisible()
-    expect(screen.getByRole('button', { name: 'Refresh budgets' })).toBeEnabled()
+    expect(screen.getByRole('button', { name: 'Refresh usage' })).toBeEnabled()
     expect(screen.queryByLabelText('Budget limit (USD)')).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Workspace' }))
+    await user.type(screen.getByLabelText('Describe your jingle'), 'An upbeat bike shop ad')
+    expect(screen.getByRole('button', { name: 'Generate jingle' })).toBeEnabled()
   })
 
   it('requests access, including resubmission after denial', async () => {

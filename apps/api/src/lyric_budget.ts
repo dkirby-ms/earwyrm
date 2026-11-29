@@ -2,7 +2,7 @@ import { Decimal } from 'decimal.js';
 import { CloudFailure } from './lyric_cloud.js';
 
 const Money = Decimal.clone({ precision: 28 });
-/** Score output has twice the standard token limit and reserves twice the model-call ceiling. */
+/** Score output has twice the standard token limit for informational estimation. */
 export const SCORE_MODEL_RESERVATION_MULTIPLIER = 2;
 const ceilings = {
   discuss: { model: 2, safety: 2 },
@@ -16,32 +16,32 @@ export type PaidLyricAction = keyof typeof ceilings;
 /** Paid lyric actions with a separate legacy reservation table. */
 export type PaidLyricGenerationAction = Exclude<PaidLyricAction, 'compose'>;
 
-function price(env: Record<string, string | undefined>, name: string): Decimal {
+function price(env: Record<string, string | undefined>, name: string): Decimal | null {
   const raw = env[name]?.trim();
-  if (!raw || !/^\d{1,8}(?:\.\d{1,12})?$/.test(raw)) throw new CloudFailure('invalid_lyric_budget');
+  if (!raw || !/^\d{1,8}(?:\.\d{1,12})?$/.test(raw)) return null;
   const value = new Money(raw);
-  if (value.lte(0)) throw new CloudFailure('invalid_lyric_budget');
+  if (value.lte(0)) return null;
   return value;
 }
 
-/** Requires positive operator-approved upper bounds and caps, in USD. */
+/** Reads optional per-call estimates; legacy spending caps are ignored. */
 export function lyric_budget(env: Record<string, string | undefined>) {
   return {
     model: price(env, 'LYRIC_MODEL_CALL_MAX_USD'),
     safety: price(env, 'LYRIC_SAFETY_CALL_MAX_USD'),
-    per_action: price(env, 'LYRIC_PER_ACTION_CAP_USD'),
-    total: price(env, 'LYRIC_TOTAL_BUDGET_USD'),
   };
 }
 
-/** Returns the full reservation and a call guard scoped to that single action. */
+/** Returns an optional workload estimate and an independent per-action call guard. */
 export function lyric_allowance(action: PaidLyricAction | 'jingle_write', budget: ReturnType<typeof lyric_budget>) {
   const remaining = action === 'jingle_write'
     ? { model: ceilings.write.model + 1, safety: ceilings.write.safety }
     : { ...ceilings[action] };
   return {
-    cost: budget.model.times(remaining.model).times(action === 'compose' ? SCORE_MODEL_RESERVATION_MULTIPLIER : 1)
-      .plus(budget.safety.times(remaining.safety)),
+    cost: budget.model !== null && (remaining.safety === 0 || budget.safety !== null)
+      ? budget.model.times(remaining.model).times(action === 'compose' ? SCORE_MODEL_RESERVATION_MULTIPLIER : 1)
+        .plus(remaining.safety === 0 ? 0 : budget.safety!.times(remaining.safety))
+      : null,
     consume(kind: keyof typeof remaining): void {
       if (remaining[kind] <= 0) throw new CloudFailure('lyric_call_limit');
       remaining[kind]--;

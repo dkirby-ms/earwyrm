@@ -326,12 +326,12 @@ describe("SQLite authorization and paid ledger", () => {
     expect(await upgraded.get_user(issuer, "owner")).toMatchObject({ enabled: 1, admin: 1 });
     await new WebStorage(root).init();
   });
-  it("permits one concurrent reservation, reconciles once, and enforces exact cumulative decimal budgets", async () => {
+  it("permits one same-attempt claim, reconciles once, and does not cap cumulative estimates", async () => {
     const root = directory(), first = new WebStorage(root), second = new WebStorage(root);
-    const results = await Promise.allSettled([first.reserve_paid_run(reservation("a")), second.reserve_paid_run(reservation("b"))]);
+    const results = await Promise.allSettled([first.reserve_paid_run(reservation("a")), second.reserve_paid_run(reservation("a"))]);
     expect(results.filter(r => r.status === "fulfilled")).toHaveLength(1);
     expect(results.find(r => r.status === "rejected")).toMatchObject({ reason: expect.any(StorageConflict) });
-    const winner = results[0]!.status === "fulfilled" ? "a" : "b";
+    const winner = "a";
     expect(await first.get_attempt(`attempt-${winner}`, "other-owner")).toBeNull();
     expect(await first.get_run(`run-${winner}`, "other-owner")).toBeNull();
     await first.mark_attempt_submitted(`attempt-${winner}`);
@@ -344,21 +344,22 @@ describe("SQLite authorization and paid ledger", () => {
     expect((await first.get_output(paired[0]!.output_id, "owner"))!.manifest.azure_usage).toMatchObject({ actual_allocated_cost_usd: "0.495", billing_reconciled: true });
     await expect(first.reconcile_attempt({ attempt_id: `attempt-${winner}`, owner: "owner", actual_cost_usd: "0", evidence_reference: "replay" })).rejects.toBeInstanceOf(StorageConflict);
     await expect(first.mark_attempt_submitted(`attempt-${winner}`)).rejects.toBeInstanceOf(StorageConflict);
-    await expect(first.reserve_paid_run({ ...reservation("over"), estimated_cost_usd: "0.010000000000000000001" })).rejects.toThrow("budget");
-    expect(await first.get_run("run-over", "owner")).toBeNull();
+    await expect(first.reserve_paid_run({ ...reservation("over"), estimated_cost_usd: "0.010000000000000000001" })).resolves.toBeUndefined();
+    expect(await first.get_run("run-over", "owner")).not.toBeNull();
     await first.reserve_paid_run(reservation("exact"));
   });
-  it("fails closed on nonfinite historical billed costs rather than treating them as available budget", async () => {
+  it("reports invalid historical billed costs without blocking unrelated generation", async () => {
     const store = new WebStorage(directory());
     await store.reserve_paid_run(reservation("a"));
     const db = new DatabaseSync(store.database_path);
     db.exec("UPDATE paid_attempts SET status='reconciled',actual_cost_usd='NaN'"); db.close();
-    await expect(store.reserve_paid_run(reservation("b"))).rejects.toThrow("invalid cost");
-    expect(await store.get_run("run-b", "owner")).toBeNull();
+    await expect(store.reserve_paid_run(reservation("b"))).resolves.toBeUndefined();
+    expect(await store.get_run("run-b", "owner")).not.toBeNull();
+    await expect(store.get_user_budget("owner")).rejects.toThrow();
   });
   it("serializes paid attempts, evaluations and logical jobs across separate Node processes", async () => {
     const root = directory(), store = new WebStorage(root), saved = await output(store);
-    expect((await concurrent_processes(root, "paid")).sort()).toEqual(["blocked", "reserved"]);
+    expect((await concurrent_processes(root, "paid")).sort()).toEqual(["reserved", "reserved"]);
     expect((await concurrent_processes(root, "evaluation", saved.output_id)).sort()).toEqual([false, true]);
     const ids = await concurrent_processes(root, "job");
     expect(ids[0]).toBe(ids[1]);

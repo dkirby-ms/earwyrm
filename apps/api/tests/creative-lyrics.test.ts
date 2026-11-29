@@ -395,7 +395,7 @@ describe("Azure wire contracts without paid requests", () => {
       LYRIC_MODEL_CALL_MAX_USD: "0.01", LYRIC_SAFETY_CALL_MAX_USD: "0.002",
       LYRIC_PER_ACTION_CAP_USD: "1", LYRIC_TOTAL_BUDGET_USD: "1",
     }));
-    expect(allowance.cost.toFixed()).toBe("0.02");
+    expect(allowance.cost?.toFixed()).toBe("0.02");
     allowance.consume("model");
     expect(() => allowance.consume("model")).toThrow("lyric_call_limit");
   });
@@ -431,10 +431,8 @@ describe("Azure wire contracts without paid requests", () => {
   });
 
   it("blocks oversized requests and extra completions before transport", async () => {
-    const allowance = lyric_allowance("discuss", lyric_budget({
-      LYRIC_MODEL_CALL_MAX_USD: "0.001", LYRIC_SAFETY_CALL_MAX_USD: "0.002",
-      LYRIC_PER_ACTION_CAP_USD: "1", LYRIC_TOTAL_BUDGET_USD: "1",
-    }));
+    const allowance = lyric_allowance("discuss", lyric_budget({ LYRIC_MODEL_CALL_MAX_USD: "invalid" }));
+    expect(allowance.cost).toBeNull();
     const client = vi.fn(async () => new Response(null, { status: 503 }));
     const backend = new AzureLyricBackend(settings, credential, client, allowance.consume);
     await expect(backend.screen("é".repeat(33000))).rejects.toThrow("lyric_request_too_large");

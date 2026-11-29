@@ -97,17 +97,23 @@ jobs:
             { echo "::error::Set EARWYRM_SPEECH_SETTINGS in the earwyrm-web GitHub environment (see the Azure deployment runbook)."; exit 1; }
           lyric_settings=$(jq -ces 'if length == 1 and (.[0] | type == "object") then .[0] else error("Expected one JSON object") end' <<< "$LYRIC_SETTINGS") ||
             { echo "::error::Set EARWYRM_LYRIC_SETTINGS in the earwyrm-web GitHub environment (see the Azure deployment runbook)."; exit 1; }
-          jq -e 'def usd: type == "string" and test("^[0-9]+(\\.[0-9]+)?$") and (tonumber > 0);
-            (.perRunCapUsd | usd) and (.totalBudgetUsd | usd) and (.usdPerMillionCharacters | usd)
+          speech_settings=$(jq -c 'del(.perRunCapUsd, .totalBudgetUsd)
+            | .usdPerMillionCharacters |= (if type == "string" then . else null end)
+            | .rateSource |= (if type == "string" then . else null end)
+            | .rateCheckedOn |= (if type == "string" then . else null end)' <<< "$speech_settings")
+          lyric_settings=$(jq -c 'del(.perActionCapUsd, .totalBudgetUsd)
+            | .modelCallMaxUsd |= (if type == "string" then . else null end)
+            | .safetyCallMaxUsd |= (if type == "string" then . else null end)' <<< "$lyric_settings")
+          if ! jq -e 'def usd: type == "string" and test("^[0-9]+(\\.[0-9]+)?$") and (tonumber > 0);
+            (.usdPerMillionCharacters | usd)
             and (.rateSource | type == "string" and test("\\S"))
-            and (.rateCheckedOn | strings | test("^[0-9]{4}-[0-9]{2}-[0-9]{2}$") and . <= (now | strftime("%Y-%m-%d")))' <<< "$speech_settings" >/dev/null ||
-            { echo "::error::EARWYRM_SPEECH_SETTINGS needs positive USD amounts and dated Speech rate evidence."; exit 1; }
-          jq -e 'def usd: type == "string" and test("^[0-9]+(\\.[0-9]+)?$") and (tonumber > 0);
-            (.modelName | type == "string" and test("\\S")) and (.modelVersion | type == "string" and test("\\S"))
+            and (.rateCheckedOn | strings | test("^[0-9]{4}-[0-9]{2}-[0-9]{2}$") and . <= (now | strftime("%Y-%m-%d")))' <<< "$speech_settings" >/dev/null; then
+            echo "::warning::Speech pricing is unavailable or invalid. Deployment and generation remain enabled; provider charges apply."
+          fi
+          jq -e '(.modelName | type == "string" and test("\\S")) and (.modelVersion | type == "string" and test("\\S"))
             and (.modelSku | IN("Standard", "GlobalStandard", "DataZoneStandard"))
-            and (.modelCapacity | type == "number" and . > 0 and . == floor)
-            and (.modelCallMaxUsd | usd) and (.safetyCallMaxUsd | usd) and (.perActionCapUsd | usd) and (.totalBudgetUsd | usd)' <<< "$lyric_settings" >/dev/null ||
-            { echo "::error::EARWYRM_LYRIC_SETTINGS needs a model name, version, supported SKU, positive integer capacity, and positive USD limits."; exit 1; }
+            and (.modelCapacity | type == "number" and . > 0 and . == floor)' <<< "$lyric_settings" >/dev/null ||
+            { echo "::error::EARWYRM_LYRIC_SETTINGS needs a model name, version, supported SKU, and positive integer capacity."; exit 1; }
           az extension add --name containerapp --upgrade
           azd env new "$AZURE_ENV_NAME" --no-prompt
           azd env set AZURE_SUBSCRIPTION_ID "$AZURE_SUBSCRIPTION_ID"

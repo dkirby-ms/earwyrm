@@ -277,6 +277,16 @@ export async function validate_postgres_store(database_url: string): Promise<voi
       "SELECT column_name FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'jingle_provider_events'",
     )).rows;
     if (!event_columns.some(column => column.column_name === "model_exchange")) throw new StoreNotInitialized("PostgreSQL store is missing diagnostic columns; run the explicit database upgrade command");
+    for (const [table, estimate] of [
+      ["paid_attempts", "estimated_cost_usd"], ["lyric_reservations", "reserved_usd"], ["score_reservations", "reserved_usd"],
+    ]) {
+      const usage_columns = (await connection.execute(
+        `SELECT column_name, is_nullable FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = '${table}'`,
+      )).rows;
+      if (!usage_columns.some(column => column.column_name === estimate && column.is_nullable === "YES")) {
+        throw new StoreNotInitialized("PostgreSQL store needs nullable usage estimates; run the explicit database upgrade command");
+      }
+    }
   } finally { await connection.close(); }
 }
 

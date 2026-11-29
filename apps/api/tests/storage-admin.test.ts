@@ -98,7 +98,7 @@ function postgres_target(fail_on?: string): DatabaseSync {
     }
     if (statement.includes("information_schema.columns")) {
       const table = /table_name = '([a-z_]+)'/.exec(statement)?.[1] ?? "";
-      return { rows: db.prepare(`SELECT name AS column_name FROM pragma_table_info('${table}')`).all() as Row[], rowcount: 0 };
+      return { rows: db.prepare(`SELECT name AS column_name, CASE WHEN "notnull" = 0 THEN 'YES' ELSE 'NO' END AS is_nullable FROM pragma_table_info('${table}')`).all() as Row[], rowcount: 0 };
     }
     const prepared = db.prepare(statement);
     if (prepared.columns().length) return { rows: prepared.all(...parameters) as Row[], rowcount: 0 };
@@ -328,8 +328,8 @@ describe("operator transactions and read-only import", () => {
     if (hasLyrics) expect(db.prepare("SELECT reserved_usd FROM lyric_reservations").get()?.reserved_usd).toBe("0.001");
     if (hasLyrics) {
       const imported = new WebStorage(root, { database_url: local });
-      expect(await imported.get_user_budget("owner")).toEqual({
-        limit_usd: "7.5", charged_usd: hasEmail ? "0.001" : "0", remaining_usd: hasEmail ? "7.499" : "7.5",
+      expect(await imported.get_user_budget("owner")).toMatchObject({
+        limit_usd: null, charged_usd: hasEmail ? "0.001" : "0", remaining_usd: null,
         lyric_reserved_usd: hasEmail ? "0.001" : "0", lyric_actual_usd: "0",
       });
     }
@@ -358,7 +358,7 @@ describe("operator transactions and read-only import", () => {
     expect(await import_sqlite(root, local)).toMatchObject({ lyric_reservations: 1, lyric_reservation_events: 1 });
     const imported = new WebStorage(root, { database_url: local });
     const summary = await imported.budgets_as_admin("issuer", "owner", { text: "100", speech: "100" });
-    expect(summary.text).toMatchObject({ charged_usd: "0.05", lyric_reserved_usd: "0", lyric_actual_usd: "0.05" });
+    expect(summary.text).toMatchObject({ charged_usd: "0.62", lyric_reserved_usd: "0", lyric_actual_usd: "0.05" });
     expect(summary.lyric_reservations[0]).toMatchObject({
       reservation_id: reservation.reservation_id, settlement_status: "settled", reserved_usd: "0.62",
       actual_cost_usd: "0.05", events: [expect.objectContaining({ reason: "Verified Azure meter cost" })],
@@ -454,7 +454,7 @@ describe("operator transactions and read-only import", () => {
     db.exec("ALTER TABLE lyric_reservations DROP COLUMN owner");
     await prepare_databases(root, { database_url: local, upgrade_postgres: false });
     expect((await store.budgets_as_admin("issuer", "owner", { text: "1", speech: "1" })).unattributed_text_usd).toBe("1");
-    expect((await store.get_user_budget("owner")).limit_usd).toBe("8");
+    expect((await store.get_user_budget("owner")).limit_usd).toBeNull();
     db.exec(`DROP TABLE lyric_reservation_events;
       ALTER TABLE lyric_reservations DROP COLUMN settlement_status;
       ALTER TABLE lyric_reservations DROP COLUMN actual_cost_usd;
@@ -478,7 +478,7 @@ describe("operator transactions and read-only import", () => {
     const env = { EARWYRM_DATA_DIR: root, EARWYRM_DATABASE_URL: local };
     expect(await main(["upgrade"], env)).toBe(0);
     await store.reserve_lyric_action("discuss", new Decimal(1), new Decimal(1), new Decimal(1));
-    await expect(store.reserve_lyric_action("discuss", new Decimal(1), new Decimal(1), new Decimal(1))).rejects.toThrow("budget is exhausted");
+    await expect(store.reserve_lyric_action("discuss", new Decimal(1), new Decimal(1), new Decimal(1))).resolves.toBeUndefined();
     expect(db.prepare("SELECT subject FROM application_users").get()!.subject).toBe("owner");
     expect(db.prepare("SELECT run_id FROM runs").get()!.run_id).toBe("preserved-run");
     await validate_postgres_store(local);

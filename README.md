@@ -8,7 +8,7 @@ description: System architecture, Azure AI components, and operational controls 
 Earwyrm turns an advertiser's description into a short jingle demo with original
 lyrics, AI-composed music, and a synthetic voice. Azure AI generates the content;
 application code validates it, controls musical timing, renders and mixes the
-audio, and enforces spending limits. Outputs are intended for human review, not
+audio, and records optional usage estimates without spending caps. Outputs are intended for human review, not
 as broadcast-ready masters.
 
 ## System architecture
@@ -20,8 +20,8 @@ lyrics, composes a structured musical score, renders the backing track locally
 with MIDI and FluidSynth, and mixes it with Azure Speech audio. If a stage fails,
 the application reports the failure rather than substituting fallback music.
 
-PostgreSQL stores structured records, permissions, generation jobs, and budget
-reservations. Azure Files holds private audio and working artifacts. Local
+PostgreSQL stores structured records, permissions, generation jobs, and usage
+history. Azure Files holds private audio and working artifacts. Local
 operation can use SQLite and supports instrumental rendering without paid
 Azure calls.
 
@@ -68,10 +68,10 @@ disabled on that account.
 * PostgreSQL uses Private Link and private DNS with public access disabled.
   Its password is supplied through Azure Key Vault; the application retains
   public HTTPS ingress.
-* Shared budgets, per-operation caps, and a default $5 lifetime user allowance
-  constrain paid generation. Costs are reserved before provider calls.
-  Estimates and reservations are not invoices; uncertain outcomes require
-  evidence-backed reconciliation.
+* Jingle creation has no application spending caps or user allowances.
+  Optional estimates and recorded actuals remain informational, not invoices.
+  Historical unknown usage does not block unrelated new jingles; provider
+  charges and quotas still apply.
 * Stable score-job identities recover committed results without another model
   call. Ambiguous provider outcomes block resubmission to reduce duplicate-charge
   risk.

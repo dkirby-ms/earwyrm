@@ -71,23 +71,19 @@ var speechEnv = speechSettings == null ? [] : [
       tier: 'S0'
       region: aiLocation
       resource_reference: aiResourceId
-      usd_per_million_characters: speechSettings!.usdPerMillionCharacters
-      rate_source: speechSettings!.rateSource
-      rate_checked_on: speechSettings!.rateCheckedOn
+      usd_per_million_characters: speechSettings.?usdPerMillionCharacters
+      rate_source: speechSettings.?rateSource
+      rate_checked_on: speechSettings.?rateCheckedOn
     })
   }
-  { name: 'SPEECH_PER_RUN_CAP_USD', value: speechSettings!.perRunCapUsd }
-  { name: 'SPEECH_TOTAL_BUDGET_USD', value: speechSettings!.totalBudgetUsd }
 ]
 
 var lyricEnv = lyricSettings == null ? [] : [
   { name: 'LYRIC_FOUNDRY_ENDPOINT', value: 'https://${aiName}.openai.azure.com' }
   { name: 'LYRIC_MODEL_DEPLOYMENT', value: lyricDeploymentName }
   { name: 'LYRIC_CONTENT_SAFETY_ENDPOINT', value: toolsEndpoint }
-  { name: 'LYRIC_MODEL_CALL_MAX_USD', value: lyricSettings!.modelCallMaxUsd }
-  { name: 'LYRIC_SAFETY_CALL_MAX_USD', value: lyricSettings!.safetyCallMaxUsd }
-  { name: 'LYRIC_PER_ACTION_CAP_USD', value: lyricSettings!.perActionCapUsd }
-  { name: 'LYRIC_TOTAL_BUDGET_USD', value: lyricSettings!.totalBudgetUsd }
+  { name: 'LYRIC_MODEL_CALL_MAX_USD', value: lyricSettings.?modelCallMaxUsd ?? '' }
+  { name: 'LYRIC_SAFETY_CALL_MAX_USD', value: lyricSettings.?safetyCallMaxUsd ?? '' }
   { name: 'LYRIC_MANAGED_IDENTITY_CLIENT_ID', value: webClientId }
 ]
 

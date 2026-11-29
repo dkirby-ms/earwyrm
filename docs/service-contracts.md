@@ -110,19 +110,13 @@ actions. Discussion and writing require paid entitlement, `LYRIC_ENABLED=true`
 and literal per-action consent. They share the lyric model and Content Safety
 configuration above; their charges are separate from Speech estimates.
 
-The web API also requires `LYRIC_MODEL_CALL_MAX_USD`,
-`LYRIC_SAFETY_CALL_MAX_USD`, `LYRIC_PER_ACTION_CAP_USD`, and
-`LYRIC_TOTAL_BUDGET_USD`. Use positive USD decimals approved for the exact
-deployment and screening configuration. The first two amounts upper-bound one
-model and one Content Safety request, respectively. For the model, include the
-deployment's full input context at uncached pricing and up to 1,200 output
-tokens, including reasoning tokens if applicable. Score composition allows
-2,400 output tokens and reserves twice the configured model-call ceiling,
-including twice the input allowance, to remain conservative. If that reserve
-exceeds a configured budget cap, generation is unavailable until an
-administrator adjusts the cap. For Content Safety, cover the more expensive of
-moderation and protected-material detection and all
-billable units in that request. Use metered deployments with verifiable prices.
+`LYRIC_MODEL_CALL_MAX_USD` and `LYRIC_SAFETY_CALL_MAX_USD` are optional
+informational per-call estimates. Missing or invalid prices make estimates
+unavailable but never disable generation. Legacy per-action/shared caps and
+stored user allowances are ignored. Provider charges and quotas still apply.
+Estimates can cover uncached input and up to 1,200 output tokens, including
+reasoning tokens. Score composition allows 2,400 output tokens and estimates
+twice the model-call amount. Workload limits remain independent of prices:
 
 | Action | Max model requests | Max safety requests |
 |---|---:|---:|
@@ -131,35 +125,25 @@ billable units in that request. Use metered deployments with verifiable prices.
 | Generate 3 lyric options | 27 | 6 |
 | Compose a score | 1 | 0 |
 
-The API reserves the entire action cost before contacting either provider.
-Requests larger than 64 KiB after serialization are blocked by the web
-adapter. Failed and partial actions retain their reservation until the
-applicable reconciliation path completes. For lyric generation, a failed or
-partial result and provider token counts do not verify billed dollars. An
-administrator can replace a pending lyric reservation with an actual amount
-only when attributable billing evidence supports it. The app stores the
-evidence reference but does not fetch or independently verify Azure billing
-data. If evidence cannot establish a request-specific amount, the reservation
-stays pending at its original cap. Settlement replaces the reserve with the
-recorded actual; correction and reopening append audit events, and reopening
-restores the pending hold.
-
-The cumulative allowance is shared by all users of the database, persists
-across restarts, and does not automatically reset or credit unused calls. It is
-an app-side upper-bound ledger, not Azure invoice tracking or a
-subscription-wide cap. Standalone MCP does not use this web ledger.
+The API records optional estimates before provider calls, without enforcing
+spend. Requests larger than 64 KiB after serialization remain blocked.
+Failed/partial results and token counts do not establish billed dollars.
+Authenticated legacy settlement endpoints retain attributable actuals and
+append-only correction/reopening history; the original estimate is preserved
+independently. The app does not fetch or independently verify Azure billing.
+Historical unknown usage never blocks unrelated new generation.
 
 The web app's deterministic `/api/arrangements` previews and `/api/chat` `compose`
 action do not call the score model. Paid score composition is separate and
 requires an owner-scoped, accepted lyric option plus literal per-request consent
-(`confirm_paid_generation: true`). The UI requires a one-shot confirmation for
-the selected option and shows the maximum model-call cost first.
+(`confirm_paid_generation: true`). The main browser jingle action authorizes
+the full generation; legacy endpoints retain explicit input-bound consent
+without requiring a dollar estimate.
 
 Each `/api/score/compose` provider attempt makes at most one structured
-score-model request. The route uses the same Foundry deployment and text budget
-settings above, reserves twice the `LYRIC_MODEL_CALL_MAX_USD` ceiling before the
-provider call, and shares `LYRIC_TOTAL_BUDGET_USD` with chat and lyric
-generation. It validates the returned versioned score, screens the resulting
+score-model request. The route uses the same Foundry deployment and records
+an optional estimate before claiming its durable job. It validates the
+returned versioned score, screens the resulting
 melody, then compiles and renders tempo-aware MIDI and backing audio locally.
 The score, provider provenance and digest-bearing artifacts use the durable job
 store.
