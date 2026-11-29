@@ -1,0 +1,28 @@
+{
+  "task_id": "natural-vocal",
+  "task_slug": "natural-vocal",
+  "session_name": "Natural vocal",
+  "parent_task": null,
+  "child_tasks": [],
+  "mode": "automatic",
+  "active_phase": "Follow-up",
+  "status": "completed",
+  "session_status": "stopped",
+  "artifact_paths": {"research": ".copilot-tracking/research/2026-11-29/natural-vocal-research.md", "plan": ".copilot-tracking/plans/2026-11-29/natural-vocal-plan.md", "critique": ".copilot-tracking/reviews/plans/2026-11-29/natural-vocal-plan-critique.md", "changes": ".copilot-tracking/changes/2026-11-29/natural-vocal-changes.md", "review": ".copilot-tracking/reviews/logs/2026-11-29/natural-vocal-review.md", "refinement": ".copilot-tracking/reviews/logs/2026-11-29/natural-vocal-refinement.md"},
+  "documents": {"research": [".copilot-tracking/research/2026-11-29/natural-vocal-research.md"], "plan": [".copilot-tracking/plans/2026-11-29/natural-vocal-plan.md"], "critique": [".copilot-tracking/reviews/plans/2026-11-29/natural-vocal-plan-critique.md"], "changes": [".copilot-tracking/changes/2026-11-29/natural-vocal-changes.md"], "review": [".copilot-tracking/reviews/logs/2026-11-29/natural-vocal-review.md"], "refinement": [".copilot-tracking/reviews/logs/2026-11-29/natural-vocal-refinement.md"]},
+  "confirmed_decisions": [
+    {"decision": "Automatic session scope", "status": "current", "evidence": "User requests a more natural vocal instead of layered dry and vocoded speech. Root: natural-vocal. Local vocal DSP, dependent tests/docs and comparison renders only; preserve timing and intelligibility, verify signal behavior and provide listening evidence. No deployment, paid calls, voice cloning, or unrelated arrangement changes."},
+    {"decision": "Automatic progression boundary", "status": "through-review", "evidence": "User selected end-to-end in this session."},
+    {"decision": "Research decision participation", "status": "agent-owned", "evidence": "End-to-end choice"},
+    {"decision": "Planning decision participation", "status": "agent-owned", "evidence": "End-to-end choice"},
+    {"decision": "Review decision participation", "status": "agent-owned", "evidence": "End-to-end choice"},
+    {"decision": "Follow-up decision participation", "status": "agent-owned", "evidence": "End-to-end choice"},
+    {"decision": "Planning critique", "status": "standard", "evidence": "Initial default"},
+    {"decision": "Review step", "status": "run", "evidence": "Initial acceptance and refinement default"},
+    {"decision": "Canvas", "status": "current", "evidence": "instance rpi-natural-vocal, handle GYT7, extensionId plugin:hve-core:rpi-workflow"},
+    {"decision": "Research disposition", "status": "executed", "evidence": "C1-C4, W1-W3 in natural-vocal-research.md; Ready; source waveform resynthesis selected"}
+  ],
+  "blockers": [],
+  "next_action": {"phase": "Follow-up", "action": "No required implementation work remains; audition persisted before/after audio for perceived naturalness"},
+  "prioritized_follow_ups": []
+}

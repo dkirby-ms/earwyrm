@@ -340,7 +340,104 @@ export function mix(bed: Audio, vocal: Audio, tempo_bpm?: number): Audio {
   return normalize(bed.map((value, i) => value * (0.55 - 0.35 * Math.max(0, Math.min(1, envelope[i] * 12))) + normalized[i] * 0.7), tempo_bpm);
 }
 
-/** Transfer 18 speech-band envelopes, balancing wet energy with intelligible dry speech and consonants. */
+/** Estimate a voiced period in samples; zero denotes silence or an aperiodic frame. */
+function voiced_period(audio: Audio, center: number): number {
+  const start = Math.max(0, center - 480), end = Math.min(audio.length, center + 480);
+  if (end - start < 480) return 0;
+  let mean = 0;
+  for (let i = start; i < end; i += 4) mean += audio[i];
+  mean /= Math.ceil((end - start) / 4);
+  const correlations: number[] = [];
+  let best = 0;
+  for (let lag = 48; lag <= 344; lag += 4) {
+    let cross = 0, left = 0, right = 0;
+    for (let i = start; i < end - lag; i += 4) {
+      const a = audio[i] - mean, b = audio[i + lag] - mean;
+      cross += a * b; left += a * a; right += b * b;
+    }
+    const correlation = left > 1e-10 && right > 1e-10 ? cross / Math.sqrt(left * right) : 0;
+    correlations.push(correlation); best = Math.max(best, correlation);
+  }
+  if (best < 0.75) return 0;
+  // Prefer the first strong peak, not a multiple of the fundamental period.
+  for (let i = 0; i < correlations.length; i++) {
+    const middle = correlations[i], left = correlations[i - 1] ?? middle, right = correlations[i + 1] ?? middle;
+    if (middle >= best * 0.95 && middle >= left && middle >= right) {
+      const curvature = left - 2 * middle + right;
+      const offset = i > 0 && i < correlations.length - 1 && Math.abs(curvature) > 1e-12 ? 0.5 * (left - right) / curvature : 0;
+      return 48 + 4 * (i + offset);
+    }
+  }
+  return 0;
+}
+
+/**
+ * Retune aligned voiced speech with pitch-synchronous waveform overlap-add.
+ * Unvoiced frames and uncovered samples retain their source waveform; no carrier is mixed in.
+ * Notes must be ordered, non-overlapping vocal intervals within the audio; pitches fold to MIDI 48-67.
+ * Returns an owned, equal-length buffer without modifying inputs. Pulse tracking is limited to 70-500 Hz.
+ */
+export function pitch_vocal(audio: Audio, notes: readonly Note[]): Audio {
+  peak(audio);
+  const output = audio.slice();
+  let previous_end = 0;
+  for (const note of notes) {
+    validate_note(note, audio.length / SAMPLE_RATE);
+    if (note.instrument !== "vocal" || note.start + 1e-9 < previous_end) throw new RangeError("Vocal notes must be ordered and non-overlapping");
+    previous_end = note.start + note.duration;
+    let pitch = note.pitch;
+    while (pitch > 67) pitch -= 12;
+    while (pitch < 48) pitch += 12;
+    const target_period = SAMPLE_RATE / (440 * 2 ** ((pitch - 69) / 12));
+    const start = Math.round(note.start * SAMPLE_RATE), end = Math.round(previous_end * SAMPLE_RATE);
+    const source = audio.subarray(start, end);
+    const hop = 240;
+    const periods = Array.from({ length: Math.ceil(source.length / hop) }, (_, i) => voiced_period(source, i * hop + hop / 2));
+    for (let frame = 0; frame < periods.length;) {
+      if (!periods[frame]) { frame++; continue; }
+      const first = frame;
+      while (frame < periods.length && periods[frame]) frame++;
+      const left = first * hop, right = Math.min(source.length, frame * hop);
+      const marks: Array<{ index: number; period: number }> = [];
+      let position = left;
+      while (position < right) {
+        const period = periods[Math.min(periods.length - 1, Math.floor(position / hop))] || periods[first];
+        const search = marks.length ? period * 0.2 : period;
+        let mark = Math.round(position), maximum = -Infinity;
+        for (let i = Math.max(left, Math.round(position - search)); i < Math.min(right, position + search); i++) {
+          if (source[i] > maximum) { maximum = source[i]; mark = i; }
+        }
+        if (marks.length && mark <= marks[marks.length - 1].index) break;
+        marks.push({ index: mark, period });
+        position = mark + period;
+      }
+      if (!marks.length) continue;
+      const wet = new Float64Array(right - left), weights = new Float64Array(wet.length);
+      let nearest = 0;
+      for (let target = marks[0].index; target < right; target += target_period) {
+        while (nearest + 1 < marks.length && Math.abs(marks[nearest + 1].index - target) < Math.abs(marks[nearest].index - target)) nearest++;
+        const mark = marks[nearest], radius = Math.min(mark.period, target_period);
+        for (let i = Math.max(left, Math.ceil(target - radius)); i < Math.min(right, target + radius); i++) {
+          const offset = i - target, source_index = mark.index + offset;
+          if (source_index < 0 || source_index >= source.length - 1) continue;
+          const index = Math.floor(source_index), fraction = source_index - index;
+          const weight = 0.5 + 0.5 * Math.cos(Math.PI * offset / radius);
+          wet[i - left] += (source[index] * (1 - fraction) + source[index + 1] * fraction) * weight;
+          weights[i - left] += weight;
+        }
+      }
+      const fade = Math.min(120, Math.floor(wet.length / 2));
+      for (let i = 0; i < wet.length; i++) {
+        const blend = Math.min(1, i / Math.max(1, fade), (wet.length - 1 - i) / Math.max(1, fade));
+        const sample = weights[i] >= 0.1 ? wet[i] / weights[i] : 0;
+        output[start + left + i] = source[left + i] * (1 - blend) + sample * blend;
+      }
+    }
+  }
+  return output;
+}
+
+/** Legacy 18-band carrier effect, including dry speech; production vocals use pitch_vocal instead. */
 export function vocode(modulator: Audio, carrier: Audio): Audio {
   if (modulator.length !== carrier.length) throw new RangeError("Vocoder inputs must have equal lengths");
   peak(modulator); peak(carrier);

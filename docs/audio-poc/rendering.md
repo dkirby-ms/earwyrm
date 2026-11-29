@@ -83,12 +83,20 @@ retrying.
 
 Vocal timing uses waveform-similarity overlap-add rather than playback-speed
 changes, preserving speech pitch and formants when fitting words or syllables.
-The vocoder carrier folds score notes by octaves into MIDI 48-67 (C3-G4);
-guide notes and MIDI retain the original score octave and pitch class.
-The mix retains dry speech and consonants alongside energy-balanced vocoding.
-This remains a synthetic effect, not natural singing; extreme timing changes
-and syllable cuts still need listening review. Regenerate audio to hear changes;
-existing saved WAVs are unchanged.
+The melodic vocal retunes the original voice with pitch-synchronous waveform
+overlap-add instead of layering dry speech underneath an oscillator vocoder.
+Periodic voiced frames follow the aligned melody; unvoiced consonants retain
+their source waveform, with short crossfades at voiced boundaries. Audible
+notes fold by octaves into MIDI 48-67 (C3-G4); guide notes and MIDI retain the
+original score octave and pitch class. The output keeps the `vocoded` variant
+name for compatibility, while the spoken alternative is unchanged.
+
+This is retuned speech, not a trained singing performance. Pitch tracking
+supports voiced fundamentals around 70-500 Hz; breathy speech, extreme shifts,
+timing changes and syllable cuts still need listening review. The legacy
+18-band `vocode` DSP helper remains available but is no longer used for the
+production vocal. Regenerate audio to hear changes; existing saved WAVs are
+unchanged.
 
 ## Evaluate output
 

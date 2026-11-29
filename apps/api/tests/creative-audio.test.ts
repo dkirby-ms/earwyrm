@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
-import { FRAMES, SAMPLE_RATE, Seed, compose, instrument_palette, jingle_duration, mix, musical_form, musical_plan, normalize, parse_seed, seeded_random, synthesize, tone, vocal_carrier, vocode, write_midi, write_wav } from "../src/dsp.js";
+import { FRAMES, SAMPLE_RATE, Seed, compose, instrument_palette, jingle_duration, mix, musical_form, musical_plan, normalize, parse_seed, pitch_vocal, seeded_random, synthesize, tone, vocal_carrier, vocode, write_midi, write_wav } from "../src/dsp.js";
 import { render_backing } from "../src/backing.js";
 import { CompositionRequest, PreviewCompositionRequest, arrange, arrange_preview, preview_duration } from "../src/melody.js";
 import { KNOWN_TUNES, SimilarityError, screen, select_screened, similarity } from "../src/similarity.js";
@@ -90,6 +90,12 @@ describe("creative score contracts", () => {
     const { mix } = await import('../src/dsp.js');
     const expected = mix(decode_pcm(committed.backing), aligned);
     expect(spoken.every((sample, index) => Math.abs(sample - expected[index]!) < 0.0002)).toBe(true);
+    const [modulator, , melody] = align({ audio, words, result_id: 'TEST' }, input.lyrics, 48, {
+      form: musical_form(result.duration_seconds), timing: result.syllable_timing,
+    });
+    const expected_vocal = mix(decode_pcm(committed.backing), pitch_vocal(modulator, melody));
+    const retuned = decode_pcm(readFileSync(join(output_dir, 'vocoded.wav')));
+    expect(retuned.every((sample, index) => Math.abs(sample - expected_vocal[index]!) < 0.0002)).toBe(true);
     const bad = result.syllable_timing.map(row => ({ ...row }));
     bad[0]!.syllable = 'Wrong';
     expect(() => align({ audio, words, result_id: 'TEST' }, input.lyrics, 60, { timing: bad })).toThrow();
@@ -644,7 +650,58 @@ describe("DSP artifacts", () => {
   });
 });
 
-describe("speech and 18-band vocoder", () => {
+describe("source-waveform vocal resynthesis", () => {
+  it.each([[200, 60], [200, 55], [200, 91], [70, 48], [500, 67]])("retunes %i Hz speech to folded MIDI %i without a second spoken pitch", (source_frequency, pitch) => {
+    const source = Float64Array.from({ length: SAMPLE_RATE }, (_, i) => 0.2 * Math.sin(2 * Math.PI * source_frequency * i / SAMPLE_RATE));
+    const original = source.slice();
+    const vocal = pitch_vocal(source, [{ start: 0, duration: 1, pitch, instrument: "vocal", gain: 1 }]);
+    let folded = pitch;
+    while (folded > 67) folded -= 12;
+    const amplitude = (frequency: number) => {
+      let real = 0, imaginary = 0;
+      const start = SAMPLE_RATE / 10, end = SAMPLE_RATE * 0.9;
+      for (let i = start; i < end; i++) {
+        real += vocal[i] * Math.cos(2 * Math.PI * frequency * i / SAMPLE_RATE);
+        imaginary += vocal[i] * Math.sin(2 * Math.PI * frequency * i / SAMPLE_RATE);
+      }
+      return 2 * Math.hypot(real, imaginary) / (end - start);
+    };
+    expect(amplitude(440 * 2 ** ((folded - 69) / 12))).toBeGreaterThan(source_frequency === 200 ? 0.1 : 0.08);
+    expect(amplitude(source_frequency)).toBeLessThan(0.02);
+    expect(vocal).toHaveLength(source.length);
+    expect(vocal.every(Number.isFinite)).toBe(true);
+    expect(source).toEqual(original);
+  });
+  it("retains unvoiced consonants between harmonic-rich voiced regions", () => {
+    const random = seeded_random(19);
+    const source = Float64Array.from({ length: SAMPLE_RATE }, (_, i) =>
+      i > 0.35 * SAMPLE_RATE && i < 0.65 * SAMPLE_RATE ? (random() - 0.5) * 0.2
+        : 0.15 * Math.sin(2 * Math.PI * 200 * i / SAMPLE_RATE) + 0.05 * Math.sin(2 * Math.PI * 1200 * i / SAMPLE_RATE));
+    const vocal = pitch_vocal(source, [{ start: 0, duration: 1, pitch: 60, instrument: "vocal", gain: 1 }]);
+    expect(vocal.subarray(0.4 * SAMPLE_RATE, 0.6 * SAMPLE_RATE)).toEqual(source.subarray(0.4 * SAMPLE_RATE, 0.6 * SAMPLE_RATE));
+    expect(vocal.some((value, i) => i < 0.3 * SAMPLE_RATE && Math.abs(value - source[i]) > 0.05)).toBe(true);
+    expect(vocal.every((value, i) => Math.abs(value) <= 0.21 && (i === 0 || Math.abs(value - vocal[i - 1]) < 0.3))).toBe(true);
+  });
+  it("preserves silence, noise and uncovered audio with changing note pitches", () => {
+    const random = seeded_random(7);
+    const noise = Float64Array.from({ length: SAMPLE_RATE }, () => (random() - 0.5) * 0.1);
+    const notes = [55, 60].map((pitch, i) => ({ start: i / 2, duration: 0.5, pitch, instrument: "vocal", gain: 1 }));
+    expect(pitch_vocal(noise, notes)).toEqual(noise);
+    expect(pitch_vocal(new Float64Array(SAMPLE_RATE), notes)).toEqual(new Float64Array(SAMPLE_RATE));
+    expect(pitch_vocal(noise, [])).toEqual(noise);
+  });
+  it("rejects nonfinite audio and invalid or overlapping vocal notes", () => {
+    const source = new Float64Array(SAMPLE_RATE);
+    const note = { start: 0, duration: 0.5, pitch: 60, instrument: "vocal", gain: 1 };
+    expect(() => pitch_vocal(new Float64Array([NaN]), [])).toThrow("finite");
+    for (const invalid of [{ ...note, pitch: 128 }, { ...note, start: 0.8 }, { ...note, instrument: "lead" }]) {
+      expect(() => pitch_vocal(source, [invalid])).toThrow();
+    }
+    expect(() => pitch_vocal(source, [note, { ...note, start: 0.25 }])).toThrow("non-overlapping");
+  });
+});
+
+describe("speech and legacy 18-band vocoder", () => {
   it.each([0.125, 0.75])("preserves speech pitch and formants when fitting a 0.5-second syllable to %s seconds", duration => {
     const source = Float64Array.from({ length: SAMPLE_RATE / 2 }, (_, i) =>
       0.2 * Math.sin(2 * Math.PI * 200 * i / SAMPLE_RATE) + 0.1 * Math.sin(2 * Math.PI * 1200 * i / SAMPLE_RATE));

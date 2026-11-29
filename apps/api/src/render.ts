@@ -4,7 +4,7 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { Decimal } from 'decimal.js';
 import { z } from 'zod';
 import {
-  SAMPLE_RATE, compose, instrument_palette, jingle_duration, mix, musical_form, musical_plan, normalize, valid_render_duration, vocode, write_midi, write_wav,
+  SAMPLE_RATE, compose, instrument_palette, jingle_duration, mix, musical_form, musical_plan, normalize, pitch_vocal, valid_render_duration, write_midi, write_wav,
   type Note,
 } from './dsp.js';
 import { MelodyService } from './melody_service.js';
@@ -202,14 +202,14 @@ export async function render_brief(
       melodies.lead = notes.filter(note => note.instrument === 'lead').map(note => note.pitch);
       ({ audio: bed, ...instrumentation } = await render_backing(notes, seed, duration_seconds));
     }
-    const [modulator, carrier, melody, map] = align(utterance, text, musical_plan(seed).root, {
+    const [modulator, , melody, map] = align(utterance, text, musical_plan(seed).root, {
       melody_seed: seed, form, tempo_bpm, ...(committed ? { timing: committed.result.syllable_timing } : {}),
     });
     if (!committed) notes.push(...melody);
     melodies.vocal = melody.map((note) => note.pitch);
     alignment = map;
     outputs = {
-      vocoded: mix(bed, vocode(modulator, carrier), tempo_bpm),
+      vocoded: mix(bed, pitch_vocal(modulator, melody), tempo_bpm),
       spoken: mix(bed, committed ? modulator : place_spoken(utterance, duration_seconds), tempo_bpm),
     };
     write_wav(join(directory, 'source-speech.wav'), utterance.audio);
