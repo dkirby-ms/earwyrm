@@ -1843,6 +1843,35 @@ describe('guarded paid score composition', () => {
     } finally { db.close(); }
   });
 
+  it('commits a distinct v2 score sharing a short phrase with history and replays without another paid call', async () => {
+    const root = root_dir();
+    const score = ArrangementScore.parse({ ...test_score, schema_version: 2, bars: 10, hook_motif: [0, 0, 2, 2] });
+    const score_composer = { compose: vi.fn(async () => score) };
+    const { app, store, access_token } = await fixture({
+      data_dir: root, environ: { ...lyric_limits, LYRIC_ENABLED: 'true' }, lyric_backend, score_composer,
+    });
+    const option = await save_accepted_lyric_option(store);
+    if (!option.result.output) throw new Error('Accepted fixture lyrics are missing');
+    const prior = ArrangementScore.parse({ ...score, hook_motif: [0, 0, 0, 2] });
+    const timing = score_lyric_timing(prior, option.result.output.lyrics.split('\n'), option.request.pronunciations);
+    const melodies = compile_score(prior, timing).melodies;
+    const melody = new MelodyService(join(root, 'melody'));
+    await melody.init();
+    const db = new DatabaseSync(melody.database_path);
+    try { db.prepare('INSERT INTO local_outputs VALUES (?, ?)').run('prior-score', JSON.stringify(melodies)); }
+    finally { db.close(); }
+    const post = () => request(app).post('/api/score/compose')
+      .auth(access_token, { type: 'bearer' }).send(body_for(option.option_id));
+
+    const accepted = await post();
+    expect(accepted.status, JSON.stringify(accepted.body)).toBe(200);
+    expect(accepted.body.composition.similarity.passed).toBe(true);
+    const replay = await post();
+    expect(replay.status).toBe(200);
+    expect(replay.body).toEqual(accepted.body);
+    expect(score_composer.compose).toHaveBeenCalledTimes(1);
+  });
+
   it('keeps a screened-out committed score from making another provider call', async () => {
     const root = root_dir();
     const score_composer = { compose: vi.fn(async () => test_score) };

@@ -87,6 +87,12 @@ The tool returns the existing job; a changed payload under that ID conflicts.
 Use `get_render_job` for status rather than publishing a second job. A
 similarity pass covers only the [bounded references](../apps/api/src/similarity.ts)
 and history in the selected store, not copyright clearance.
+Fixed references use the maximum seven-interval fragment match. Retained outputs
+use the full shorter melody, aligned anywhere in the longer melody, so sharing
+one short phrase does not reject an otherwise different jingle. Both use the
+0.85 matching-block threshold and ignore transposition and tempo. Exact and
+near-duplicate history melodies remain blocked. Rejected saved scores are not
+automatically regenerated through another paid provider call.
 
 ### Browser chat and exact vocals
 

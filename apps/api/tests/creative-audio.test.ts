@@ -722,6 +722,21 @@ describe("speech and 18-band vocoder", () => {
 });
 
 describe("bounded matching-block melody screening", () => {
+  it("allows distinct history melodies that share only a seven-interval fragment", () => {
+    const previous = [60, 62, 65, 61, 68, 66, 75, 74, 70, 76, 73, 81, 75, 82, 77, 87];
+    const candidate = [...previous.slice(0, 8), 80, 88, 84, 93, 90, 97, 95, 104];
+    expect(similarity(candidate, previous)).toBe(1);
+    const report = screen({ vocal: candidate }, { previous });
+    expect(report.passed).toBe(true);
+    expect(report.maximum_similarity).toBeLessThan(0.85);
+    expect(screen({ vocal: previous }, { previous: candidate }).passed).toBe(true);
+  });
+  it("still rejects transposed full history melodies embedded in a longer melody", () => {
+    const previous = [60, 62, 65, 61, 68, 66, 75, 74, 70, 76, 73, 81, 75, 82, 77, 87];
+    const candidate = [40, 45, ...previous.map(pitch => pitch + 5), 60, 55];
+    expect(() => screen({ vocal: candidate }, { previous })).toThrow(SimilarityError);
+    expect(() => screen({ vocal: previous }, { previous: candidate })).toThrow(SimilarityError);
+  });
   it.each([0, 5, 12])("blocks known melody transposed by %i", transpose => {
     expect(() => screen({ vocal: KNOWN_TUNES["traditional:twinkle-twinkle"].map(pitch => pitch + transpose) })).toThrow(SimilarityError);
   });

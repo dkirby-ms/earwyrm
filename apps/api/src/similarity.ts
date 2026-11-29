@@ -27,7 +27,7 @@ LEGACY_MOTIFS.forEach((motif, kind) => {
 /** Strongest reference match and exact screening policy; passing is not rights clearance. */
 export const SimilarityReport = z.strictObject({
   reference_version: z.string().default(REFERENCE_VERSION),
-  method: z.string().default("max-seven-interval-window-sequence-ratio"),
+  method: z.string().default("seven-interval-references-full-shorter-history-sequence-ratio"),
   threshold: z.number().default(THRESHOLD),
   maximum_similarity: z.number().min(0).max(1),
   closest_reference: z.string(), references_checked: z.number().int().nonnegative(), passed: z.boolean(),
@@ -42,9 +42,13 @@ export class SimilarityError extends Error {
   }
 }
 
-function windows(pitches: readonly number[]): number[][] {
+function pitch_intervals(pitches: readonly number[]): number[] {
   if (pitches.length < 8 || !pitches.every(Number.isFinite)) throw new RangeError("Similarity screening requires at least eight finite notes per melody");
-  const intervals = pitches.slice(1).map((right, i) => right - pitches[i]);
+  return pitches.slice(1).map((right, i) => right - pitches[i]);
+}
+
+function windows(pitches: readonly number[]): number[][] {
+  const intervals = pitch_intervals(pitches);
   const unique = new Map<string, number[]>();
   for (let i = 0; i <= intervals.length - WINDOW; i++) {
     const window = intervals.slice(i, i + WINDOW);
@@ -92,16 +96,36 @@ export function similarity(left: readonly number[], right: readonly number[]): n
   return maximum;
 }
 
-/** Screen every supplied part against the corpus and history; one failure blocks all parts. */
+/** Match the entire shorter history melody at any contiguous position in the longer one. */
+function history_similarity(left: readonly number[], right: readonly number[]): number {
+  const a = pitch_intervals(left), b = pitch_intervals(right);
+  const [shorter, longer] = a.length <= b.length ? [a, b] : [b, a];
+  let maximum = 0;
+  for (let start = 0; start <= longer.length - shorter.length; start++) {
+    maximum = Math.max(maximum, sequence_ratio(shorter, longer.slice(start, start + shorter.length)));
+    if (maximum === 1) return maximum;
+  }
+  return maximum;
+}
+
+/**
+ * Screen reference fragments and full shorter history melodies; one failure blocks all parts.
+ * History shares the 0.85 threshold but a common seven-interval fragment alone is not a duplicate.
+ */
 export function screen(melodies: Readonly<Record<string, readonly number[]>>, history: Readonly<Record<string, readonly number[]>> | null = null): SimilarityReport {
-  const references = { ...REFERENCES, ...history };
   let maximum = -1, closest = "";
-  for (const [part, pitches] of Object.entries(melodies)) for (const [name, reference] of Object.entries(references)) {
-    const score = similarity(pitches, reference);
-    if (score > maximum) { maximum = score; closest = `${part}/${name}`; }
+  for (const [part, pitches] of Object.entries(melodies)) {
+    for (const [name, reference] of Object.entries(REFERENCES)) {
+      const score = similarity(pitches, reference);
+      if (score > maximum) { maximum = score; closest = `${part}/${name}`; }
+    }
+    for (const [name, reference] of Object.entries(history ?? {})) {
+      const score = history_similarity(pitches, reference);
+      if (score > maximum) { maximum = score; closest = `${part}/${name}`; }
+    }
   }
   if (maximum < 0) throw new RangeError("No melodies supplied for similarity screening");
-  const report = SimilarityReport.parse({ maximum_similarity: maximum, closest_reference: closest, references_checked: Object.keys(references).length, passed: maximum < THRESHOLD });
+  const report = SimilarityReport.parse({ maximum_similarity: maximum, closest_reference: closest, references_checked: Object.keys(REFERENCES).length + Object.keys(history ?? {}).length, passed: maximum < THRESHOLD });
   if (!report.passed) throw new SimilarityError(report);
   return report;
 }
