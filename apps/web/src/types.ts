@@ -224,6 +224,15 @@ export interface JingleHistory {
 /** A server-reported step in the jingle generation flow. */
 export type JingleStage = 'brief' | 'lyrics' | 'safety' | 'score' | 'backing' | 'voice' | 'mix'
 
+/** Content-free evidence observed during one generation step, not billing or model bodies. */
+export interface JingleStepDiagnostic {
+  readonly summary?: string
+  readonly provider_calls?: number
+  readonly last_operation?: string
+  readonly last_http_status?: number | null
+  readonly error_code?: string | null
+}
+
 /** Owner-scoped timing for the current or recently finished jingle. */
 export interface JingleProgress {
   /** Current or final stage, or null when this progress ID is unavailable. */
@@ -232,6 +241,8 @@ export interface JingleProgress {
   readonly stage_durations_ms: Readonly<Partial<Record<JingleStage, number>>>
   /** Elapsed milliseconds in the current visit, or null after the request ends. */
   readonly current_stage_elapsed_ms: number | null
+  /** Optional for compatibility with older servers; retained with terminal timing. */
+  readonly stage_diagnostics?: Readonly<Partial<Record<JingleStage, JingleStepDiagnostic>>>
 }
 
 /** A user-owned render run and its optional paid attempt. */

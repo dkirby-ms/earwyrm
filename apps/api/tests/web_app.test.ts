@@ -22,6 +22,7 @@ import { lyric_syllables, LyricRequest, LyricResult, WORD } from '../src/lyrics.
 import { CompositionUnavailable, MelodyService } from '../src/melody_service.js';
 import { ArrangementScore, compile_score, score_lyric_timing } from '../src/score_dsl.js';
 import { score_prompt } from '../src/score_cloud.js';
+import { trace_jingle_provider } from '../src/jingle_diagnostics.js';
 
 const issuer = 'https://tenant.example.test/tenant/v2.0';
 const authority = 'https://tenant.example.test/tenant';
@@ -726,6 +727,35 @@ describe('same-origin Express API', () => {
     expect(backend.generate).toHaveBeenCalledTimes(3);
   });
 
+  it.each([undefined, 'false', 'true'])('uses server human-review config %s for lyric options and MCP chat', async value => {
+    const backend: LyricBackend = {
+      preflight: async () => ({ english: true, artist_imitation: false, risky_claims: true }),
+      generate: async () => JSON.stringify({
+        hook: 'Bright Bike, a tune up for your ride',
+        lyrics: `Bright Bike, a tune up for your ride\n${custom_details.cta}`,
+        syllables_per_line: [8, 8], rhyme_scheme: '--', brand_count: 2, cta: custom_details.cta,
+      }),
+      assess: async () => ({ english: true, grounded: true, risky_claims: true }),
+      screen: vi.fn(async () => ({ moderation_passed: true, protected_material_detected: false })),
+    };
+    const { app, access_token } = await fixture({
+      environ: { ...lyric_limits, LYRIC_ENABLED: 'true', EARWYRM_LYRICS_REQUIRE_HUMAN_REVIEW: value },
+      lyric_backend: backend,
+    });
+    const post = (path: string, body: object) => request(app).post(path).auth(access_token, { type: 'bearer' }).send(body);
+    const loaded = (await post('/api/briefs/validate', custom_details)).body;
+    const { source: _source, cta, ...brief } = loaded;
+    const selected = { brief_ids: [brief.brief_id], custom_briefs: [{ brief, cta }], confirm_paid_generation: true };
+    const options = await post('/api/lyrics/options', selected);
+    const chat = await post('/api/chat', { ...selected, action: 'write', product_path: 'spoken', creative_direction: 'Warm and rhythmic' });
+    const status = value === 'true' ? 'human_review_required' : 'accepted';
+    expect(options.status).toBe(200);
+    expect(options.body.options[0].status).toBe(status);
+    expect(chat.status).toBe(200);
+    expect(chat.body.option.status).toBe(status);
+    expect(backend.screen).toHaveBeenCalled();
+  });
+
   it('preserves API method errors and trailing-slash redirect statuses', async () => {
     const app = create_app({ environ: {} });
     const method = await request(app).post('/healthz');
@@ -1249,7 +1279,7 @@ describe('one-page AI jingles', () => {
     }), expect.anything());
   });
 
-  it.each(['exact', 'suggested', 'recovered'] as const)('quotes, renders, and records charges using the %s closing line', async closing => {
+  it.each(['exact', 'suggested', 'recovered', 'risk_default', 'risk_disabled', 'risk_enabled'] as const)('quotes, renders, and records charges using the %s closing line', async closing => {
     const root = root_dir();
     const [brief, script] = load_inputs()[0]!;
     const cta = script.split(/(?<=[.!?])\s+/).at(-1)!;
@@ -1265,7 +1295,7 @@ describe('one-page AI jingles', () => {
       preflight: vi.fn(async () => ({ english: true, risky_claims: false, artist_imitation: false })),
       generate: vi.fn(async () => JSON.stringify({ hook: generated_hook })),
       assess: vi.fn(async (_request, draft) => ({
-        english: true, grounded: closing !== 'recovered' || draft.hook !== generated_hook, risky_claims: false,
+        english: true, grounded: closing !== 'recovered' || draft.hook !== generated_hook, risky_claims: closing.startsWith('risk_'),
       })),
       screen: vi.fn(async () => ({ moderation_passed: true, protected_material_detected: false })),
     };
@@ -1279,7 +1309,10 @@ describe('one-page AI jingles', () => {
     const renderer = vi.fn(render_brief);
     const { app, store, access_token } = await fixture({
       data_dir: root,
-      environ: { ...speech_environment(root, { SPEECH_TOTAL_BUDGET_USD: '2' }), ...lyric_limits, LYRIC_ENABLED: 'true' },
+      environ: {
+        ...speech_environment(root, { SPEECH_TOTAL_BUDGET_USD: '2' }), ...lyric_limits, LYRIC_ENABLED: 'true',
+        EARWYRM_LYRICS_REQUIRE_HUMAN_REVIEW: closing === 'risk_enabled' ? 'true' : closing === 'risk_disabled' ? 'false' : undefined,
+      },
       jingle_direction: direction, lyric_backend: backend, score_composer: { compose },
       render: renderer, speech_factory: () => ({ synthesize }),
     });
@@ -1294,6 +1327,15 @@ describe('one-page AI jingles', () => {
     const generate = () => request(app).post('/api/jingles').auth(user, { type: 'bearer' })
       .send({ description, progress_id });
     const run = await generate();
+    if (closing === 'risk_enabled') {
+      expect(run.status).toBe(422);
+      expect(run.body.detail).toContain('The lyrics need human review');
+      expect(backend.screen).toHaveBeenCalledExactlyOnceWith(lyrics);
+      expect(compose).not.toHaveBeenCalled();
+      expect(synthesize).not.toHaveBeenCalled();
+      expect(renderer).not.toHaveBeenCalled();
+      return;
+    }
     expect(run.status, JSON.stringify(run.body)).toBe(200);
     expect((await request(app).get(progress).auth(user, { type: 'bearer' })).body).toMatchObject({
       stage: 'mix',
@@ -1302,9 +1344,18 @@ describe('one-page AI jingles', () => {
         score: expect.any(Number), backing: expect.any(Number), voice: expect.any(Number), mix: expect.any(Number),
       },
       current_stage_elapsed_ms: null,
+      stage_diagnostics: {
+        brief: { summary: 'AI, Speech and user budget checks passed.' },
+        lyrics: { summary: `${closing === 'recovered' ? 4 : 1} writing attempts; outcome: accepted.` },
+        safety: { summary: 'Moderation and protected-material checks passed.' },
+        score: { summary: 'Score received and committed; fitting notes to accepted lyrics.' },
+        backing: { summary: expect.stringContaining('Instrumental track ready; composition ') },
+        voice: { summary: `Speech synthesis completed; ${lyrics.length} input characters.` },
+        mix: { summary: '2 audio versions saved.' },
+      },
     });
     expect((await request(app).get(progress).auth(access_token, { type: 'bearer' })).body).toEqual({
-      stage: null, stage_durations_ms: {}, current_stage_elapsed_ms: null,
+      stage: null, stage_durations_ms: {}, current_stage_elapsed_ms: null, stage_diagnostics: {},
     });
     expect((await request(app).get(`/api/admin/jingle-diagnostics/${run.headers['x-earwyrm-diagnostic-id']}`)
       .auth(access_token, { type: 'bearer' })).body).toMatchObject({ status: 'completed', stage: 'mix' });
@@ -1489,6 +1540,7 @@ describe('one-page AI jingles', () => {
         },
       },
       score_composer: { compose: async () => {
+        await trace_jingle_provider('compose_score', async () => new Response('PRIVATE RESPONSE', { status: 400 }), 'PRIVATE REQUEST');
         now += 40;
         mark_entered();
         await released;
@@ -1504,25 +1556,34 @@ describe('one-page AI jingles', () => {
       .then(response => response);
     try {
       await Promise.race([entered, generation.then(res => { throw new Error(`Score was not reached: ${res.status}`); })]);
-      expect((await request(app).get(progress).auth(access_token, { type: 'bearer' })).body).toEqual({
+      const live_progress = (await request(app).get(progress).auth(access_token, { type: 'bearer' })).body;
+      expect(live_progress).toMatchObject({
         stage: 'score',
         stage_durations_ms: { brief: 0, lyrics: 50, safety: 15 },
         current_stage_elapsed_ms: 40,
+        stage_diagnostics: {
+          lyrics: { summary: '1 writing attempts; outcome: accepted.' },
+          score: { provider_calls: 1, last_operation: 'compose_score', last_http_status: 400 },
+        },
       });
+      expect(JSON.stringify(live_progress)).not.toMatch(/PRIVATE|model_exchange/);
       expect((await request(app).get(progress).auth(await token('user-b'), { type: 'bearer' })).body).toEqual({
-        stage: null, stage_durations_ms: {}, current_stage_elapsed_ms: null,
+        stage: null, stage_durations_ms: {}, current_stage_elapsed_ms: null, stage_diagnostics: {},
       });
       expect((await request(app).get(progress)).status).toBe(401);
     } finally { release(); }
     const result = await generation;
-    expect((await request(app).get(progress).auth(access_token, { type: 'bearer' })).body).toEqual({
+    expect((await request(app).get(progress).auth(access_token, { type: 'bearer' })).body).toMatchObject({
       stage: 'score',
       stage_durations_ms: { brief: 0, lyrics: 50, safety: 15, score: 60 },
       current_stage_elapsed_ms: null,
+      stage_diagnostics: {
+        score: { provider_calls: 1, last_operation: 'compose_score', last_http_status: 400, summary: 'Generation stopped: provider_outcome_unknown.' },
+      },
     });
     now += 60_000;
     expect((await request(app).get(progress).auth(access_token, { type: 'bearer' })).body).toEqual({
-      stage: null, stage_durations_ms: {}, current_stage_elapsed_ms: null,
+      stage: null, stage_durations_ms: {}, current_stage_elapsed_ms: null, stage_diagnostics: {},
     });
     expect(result.status).toBe(503);
     expect(render).not.toHaveBeenCalled();

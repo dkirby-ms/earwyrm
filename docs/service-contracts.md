@@ -56,12 +56,21 @@ For browser jingles, if the third candidate fails grounding, the fourth attempt
 uses a conservative invitation-only opening when it fits the brand, exact closing
 line and dictionary-based meter. This recovery candidate still requires independent
 grounding, language, risk and both Content Safety checks. It does not add paid calls
-or bypass refusals, human-review holds or unavailable services. If no conservative
+or bypass refusals, enabled human-review holds or unavailable services. If no conservative
 opening fits, the final model attempt remains available.
 Remaining browser lyric exhaustion is reported as a temporary service failure
 with retry guidance, not a request to correct the description. Detailed failed
 rules remain in request diagnostics; fixed-input errors still explain what needs
 attention.
+
+Advertising-risk human-review holds are disabled by default. Set
+`EARWYRM_LYRICS_REQUIRE_HUMAN_REVIEW=true` in the API or standalone lyric MCP
+environment to enable holds for model-flagged risk and keyword matches such as
+prices, superlatives and regulated categories. Use literal `true` or `false`;
+other values are configuration errors. Grounding, language, imitation,
+moderation and protected-material checks remain mandatory. Existing held lyric
+options stay held; generate new lyrics after changing the setting. Broadcast
+approval is still required.
 
 Set `LYRIC_FOUNDRY_ENDPOINT`, `LYRIC_MODEL_DEPLOYMENT`, and
 `LYRIC_CONTENT_SAFETY_ENDPOINT` for paid generation. Both endpoints must be

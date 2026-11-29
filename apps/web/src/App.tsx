@@ -21,13 +21,14 @@ type GenerationState = {
   furthestStep: number
   delayed: boolean
   stageDurationsMs: JingleProgress['stage_durations_ms']
+  stageDiagnostics: NonNullable<JingleProgress['stage_diagnostics']>
   currentStageElapsedMs: number | null
   timingStatus: 'waiting' | 'live' | 'final' | 'unavailable'
 }
 const emptyDraft: UserAccessDraft = { issuer: '', subject: '', enabled: false, admin: false, paid_speech: false }
 const emptyEvaluation: EvaluationDraft = { brand_transcription: '', cta_transcription: '', self_rating: '' }
 const initialGeneration: GenerationState = {
-  status: 'idle', step: -1, furthestStep: -1, delayed: false, stageDurationsMs: {},
+  status: 'idle', step: -1, furthestStep: -1, delayed: false, stageDurationsMs: {}, stageDiagnostics: {},
   currentStageElapsedMs: null, timingStatus: 'waiting',
 }
 const generationSteps = [
@@ -76,6 +77,15 @@ function combinedCost(speech: string | null | undefined, ai: string | null | und
   }
   const total = (units(speech) + units(ai)).toString().padStart(places + 1, '0')
   return `${total.slice(0, -places)}.${total.slice(-places)}`
+}
+
+/** Ceil a non-negative decimal USD estimate to cents without changing accounting values. */
+function estimatedCost(amount: string): string {
+  if (!/^\d+(?:\.\d+)?$/.test(amount)) throw new Error('Invalid estimated USD amount')
+  const [whole, fraction = ''] = amount.split('.')
+  const cents = BigInt(whole!) * 100n + BigInt(fraction.slice(0, 2).padEnd(2, '0'))
+    + (/[1-9]/.test(fraction.slice(2)) ? 1n : 0n)
+  return `${cents / 100n}.${(cents % 100n).toString().padStart(2, '0')}`
 }
 
 function App() {
@@ -331,6 +341,7 @@ function App() {
             furthestStep: Math.max(current.furthestStep, step),
             delayed: stage === null && lastStep >= 0,
             stageDurationsMs: { ...current.stageDurationsMs, ...progress.stage_durations_ms },
+            stageDiagnostics: { ...current.stageDiagnostics, ...progress.stage_diagnostics },
             currentStageElapsedMs: stage === null ? null : progress.current_stage_elapsed_ms,
             timingStatus: stage !== null && progress.current_stage_elapsed_ms !== null ? 'live' : 'unavailable',
           }))
@@ -358,6 +369,7 @@ function App() {
             step: finalStep < 0 ? current.step : finalStep,
             furthestStep: Math.max(current.furthestStep, finalStep),
             stageDurationsMs: { ...current.stageDurationsMs, ...progress.stage_durations_ms },
+            stageDiagnostics: { ...current.stageDiagnostics, ...progress.stage_diagnostics },
             currentStageElapsedMs: null,
             delayed: false,
             timingStatus: hasFinalDuration ? 'final' : 'unavailable',
@@ -692,8 +704,9 @@ function App() {
                   <p className="muted">Pending lyric reservations continue to count against your allowance until attributable billing evidence supports an actual cost.</p>
                 </>}
                 {history?.estimate && <div className="estimate-summary">
-                  <strong>Maximum estimated cost: ${history.estimate.total_max_usd}</strong>
-                  <p>AI and safety: ${history.estimate.model_and_safety_max_usd} · Speech: ${history.estimate.speech_max_usd}. Hosting is not included.</p>
+                  <strong>Maximum estimated cost: ${estimatedCost(history.estimate.total_max_usd)}</strong>
+                  <p>AI and safety: ${estimatedCost(history.estimate.model_and_safety_max_usd)} · Speech: ${estimatedCost(history.estimate.speech_max_usd)}. Hosting is not included.</p>
+                  <p className="muted">Estimates are rounded up to the nearest cent for display.</p>
                   <p>Generate starts paid provider calls. Actual charges may differ.</p>
                 </div>}
                 {history?.unavailable_reason && <p className="notice" role="status">Generation unavailable: {history.unavailable_reason}</p>}
@@ -717,6 +730,7 @@ function App() {
                       : index === generation.step ? 'last'
                         : index <= generation.furthestStep ? 'complete' : 'waiting'
                     const completedDuration = generation.stageDurationsMs[step.stage]
+                    const diagnostic = generation.stageDiagnostics[step.stage]
                     const timing = state === 'waiting' ? 'Not reached'
                       : state === 'active'
                         ? generation.timingStatus === 'live' && generation.currentStageElapsedMs !== null
@@ -731,6 +745,16 @@ function App() {
                         <h3>{step.title}</h3>
                         <p>{step.detail}</p>
                         <p className="generation-timing">{timing}</p>
+                        {state !== 'waiting' && <details className="generation-diagnostics">
+                          <summary>Step diagnostics</summary>
+                          {diagnostic ? <>
+                            {diagnostic.summary && <p>{diagnostic.summary}</p>}
+                            {diagnostic.provider_calls !== undefined && <p>Recorded provider calls: {diagnostic.provider_calls}</p>}
+                            {diagnostic.last_operation && <p>Last provider operation: <code>{diagnostic.last_operation}</code></p>}
+                            {diagnostic.last_http_status !== undefined && <p>Last HTTP status: {diagnostic.last_http_status ?? 'Unavailable'}</p>}
+                            {diagnostic.error_code && <p>Provider error code: <code>{diagnostic.error_code}</code></p>}
+                          </> : <p>Step diagnostics unavailable.</p>}
+                        </details>}
                         <span className="generation-service">{step.service}</span>
                       </div>
                       {state !== 'waiting' && <span className="generation-label">{state === 'active' ? 'In progress' : state === 'complete' ? 'Done' : 'Last reported'}</span>}
@@ -747,7 +771,7 @@ function App() {
                 const attempt = run.attempt!
                 return <details key={attempt.attempt_id}>
                   <summary>Attempt {attempt.attempt_id} · {attempt.status}</summary>
-                  <p>Speech estimate: ${attempt.estimated_cost_usd}</p>
+                  <p>Speech estimate: ${estimatedCost(attempt.estimated_cost_usd)}</p>
                   <form onSubmit={event => void reconcile(event, attempt)}>
                     <label>Actual Speech cost in USD<input type="text" inputMode="decimal" name="actual_cost_usd" maxLength={64} required disabled={busy} /></label>
                     <label>Billing evidence reference<input type="text" name="evidence_reference" maxLength={500} required disabled={busy} /></label>
@@ -772,7 +796,7 @@ function App() {
                     {run.created_at && <time dateTime={run.created_at}>{new Date(run.created_at).toLocaleString()}</time>}
                   </div>
                   {run.status !== 'completed' && <p className="muted">{run.status === 'rendering' ? 'Generation in progress' : 'Generation failed or could not be confirmed'}</p>}
-                  {attempt?.jingle_estimate && <p className="run-cost">Estimated max: ${attempt.jingle_estimate.total_max_usd} · Speech estimate after generation: ${attempt.estimated_cost_usd}</p>}
+                  {attempt?.jingle_estimate && <p className="run-cost">Estimated max: ${estimatedCost(attempt.jingle_estimate.total_max_usd)} · Speech estimate after generation: ${estimatedCost(attempt.estimated_cost_usd)}</p>}
                   {attempt && <p className="run-cost">Actual cost: {total === null ? 'Pending or unknown' : `$${total} (AI services and Speech; hosting excluded)`}</p>}
                   {attempt && total === null && attempt.actual_cost_usd != null && <p className="run-cost">Recorded Speech cost: ${attempt.actual_cost_usd}{isJingle ? ' · AI service charges not recorded' : ''}</p>}
                   {isJingle && playable.length === 0 && <p className="muted">No audio is available for this run.</p>}

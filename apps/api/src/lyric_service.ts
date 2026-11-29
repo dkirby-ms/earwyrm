@@ -56,7 +56,20 @@ function conservative_draft(request: LyricRequest): LyricDraft | undefined {
 
 /** Fail-closed writer owning at most four candidates, including grounded browser recovery. */
 export class LyricWriter {
-  constructor(readonly backend: LyricBackend, private readonly mode?: "browser_jingle") {}
+  private readonly require_human_review: boolean;
+
+  /** Risk holds are opt-in; the environment value must be literal true or false. Other checks remain mandatory. */
+  constructor(
+    readonly backend: LyricBackend,
+    private readonly mode?: "browser_jingle",
+    source: Readonly<Record<string, string | undefined>> = process.env,
+  ) {
+    const value = source.EARWYRM_LYRICS_REQUIRE_HUMAN_REVIEW ?? "false";
+    if (value !== "true" && value !== "false") {
+      throw new Error("EARWYRM_LYRICS_REQUIRE_HUMAN_REVIEW must be true or false");
+    }
+    this.require_human_review = value === "true";
+  }
 
   /** Resolve to screened lyrics or an explicit safe outcome; notify immediately before external safety checks. */
   async write(request: LyricRequest, on_screen?: () => void | Promise<void>): Promise<LyricResult> {
@@ -131,7 +144,7 @@ export class LyricWriter {
         if (!screening.moderation_passed) reasons.push("moderation_rejected");
         if (screening.protected_material_detected) reasons.push("protected_material");
         if (reasons.length) return result("rejected", reasons);
-        const held = preflight.risky_claims || assessment.risky_claims || RISK.test(text) || RISK.test(draft.lyrics);
+        const held = this.require_human_review && (preflight.risky_claims || assessment.risky_claims || RISK.test(text) || RISK.test(draft.lyrics));
         return result(held ? "human_review_required" : "accepted", held ? ["risky_claims_require_human_review"] : [], draft);
       }
     } catch (error) {

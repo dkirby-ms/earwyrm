@@ -63,7 +63,7 @@ async function resource(client: Client, job_id: string, name: string, artifact: 
 export class JingleTools {
   constructor(
     private readonly directory: string,
-    private readonly options: { backend?: LyricBackend; advisor?: JingleAdvisor; database_url?: string } = {},
+    private readonly options: { backend?: LyricBackend; advisor?: JingleAdvisor; database_url?: string; environ?: Readonly<Record<string, string | undefined>> } = {},
   ) {}
 
   /** Paid, screened creative advice; never invokes another tool automatically. */

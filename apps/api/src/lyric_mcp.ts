@@ -10,7 +10,7 @@ import { JingleDiscussion, JingleSuggestion, type JingleAdvisor } from './jingle
 import { IMITATION } from './lyric_service.js';
 
 /** Exposes the independent writer; missing provider configuration returns an explicit unavailable result. */
-export function create_server(options: { backend?: LyricBackend; advisor?: JingleAdvisor } = {}): McpServer {
+export function create_server(options: { backend?: LyricBackend; advisor?: JingleAdvisor; environ?: Readonly<Record<string, string | undefined>> } = {}): McpServer {
   const server = new McpServer({ name: 'Earwyrm Lyric and Hook Writer', version: '0.1.0' }, {
     instructions: 'Only status=accepted passes technical gates; human_review_required must not proceed automatically. All output requires producer and advertiser approval before broadcast. The tool owns at most three lyric retries; never add a retry loop.',
   });
@@ -44,11 +44,11 @@ export function create_server(options: { backend?: LyricBackend; advisor?: Jingl
   }, async ({ request }) => {
     let result: LyricResult;
     if (options.backend) {
-      result = await new LyricWriter(options.backend).write(request);
+      result = await new LyricWriter(options.backend, undefined, options.environ).write(request);
     } else {
       try {
         const backend = azure_backend();
-        result = await new LyricWriter(backend).write(request);
+        result = await new LyricWriter(backend, undefined, options.environ).write(request);
       } catch (error) {
         if (!(error instanceof CloudFailure)) throw error;
         console.error('ERROR: Lyric cloud configuration unavailable');

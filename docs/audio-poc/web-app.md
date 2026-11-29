@@ -93,9 +93,15 @@ application permissions. Operators can also use
    pronunciation, rhyme and note timing.
    The model checks creative direction for risky requests. Keyword-based claim
    checks apply to the structured brief and lyrics, not creative instructions
-   alone; independent grounding and safety screening still apply.
-2. Check the cost estimate, then select **Generate jingle**. This starts the
-   paid request without a separate confirmation. The server screens the lyrics,
+   alone. These risk checks hold generation only when the server environment
+   sets `EARWYRM_LYRICS_REQUIRE_HUMAN_REVIEW=true` (default: `false`);
+   independent grounding and safety screening always apply.
+2. Check the cost estimate, then select **Generate jingle**. Displayed
+   estimates round up to the nearest cent (for example,
+   `$0.001` displays as `$0.01`); raw estimates, budgets and recorded actual
+   charges retain their original precision. Each displayed component rounds
+   independently, so their displayed sum can exceed the displayed total.
+   Generation starts paid calls without a separate confirmation. The server screens the lyrics,
    uses Foundry to compose the score, and mixes Azure Speech with that score.
    It does not substitute seeded music if a stage fails.
    New scores use a short-jingle grammar: a shared lead/vocal hook, actual
@@ -115,6 +121,14 @@ application permissions. Operators can also use
    failed. Other failures name the last confirmed stage and a known recovery
    action. Share the diagnostic ID with an administrator for server-side
    details.
+   Expand **Step diagnostics** on a reached step for recorded budget checks,
+   lyric attempts and outcomes, screening results, composition reference,
+   Speech input characters and saved audio counts. When provider metadata is
+   available, it includes the call count, latest operation, HTTP status and
+   allowlisted error code, never model request/response bodies or credentials.
+   Missing evidence says **Step diagnostics unavailable**. These owner-only
+   details remain available for 60 seconds after success or failure; they are
+   not provider billing evidence.
 4. Listen and review the demo on the same page. Generation is not broadcast
    approval. If the connection drops, check Your jingles for a completed
    result. When the error says a music-score provider outcome is uncertain, do
@@ -126,8 +140,8 @@ ellipses are normalized for validation and Speech input. Stored/displayed lyrics
 retain your original punctuation and exact closing wording. Unsupported symbols
 and control characters are still rejected. Ordinary sound comparisons and
 invitations such as "feel free to visit" go through contextual safety checks;
-artist imitation, ungrounded or risky claims, moderation and protected-material
-screening remain enforced.
+artist imitation, ungrounded claims, moderation and protected-material screening
+remain enforced. Advertising-risk holds are opt-in as described above.
 
 ## Understand costs
 

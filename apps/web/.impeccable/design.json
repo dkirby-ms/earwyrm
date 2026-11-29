@@ -1,6 +1,6 @@
 {
   "schemaVersion": 2,
-  "generatedAt": "2026-11-18T01:05:26Z",
+  "generatedAt": "2026-11-29T15:28:04.141Z",
   "title": "Design System: Earwyrm",
   "extensions": {
     "colorMeta": {
@@ -44,14 +44,16 @@
       "run-id": { "displayName": "Run Identifier", "purpose": "Technical identifiers only." }
     },
     "shadows": [
-      { "name": "modal-lift", "value": "0 1.5rem 5rem rgb(0 0 0 / 25%)", "purpose": "Paid confirmation dialog only." },
+      { "name": "modal-lift", "value": "0 1.5rem 5rem rgb(0 0 0 / 25%)", "purpose": "Administrative budget dialog; generation estimates are inline, not modal." },
       { "name": "navigation-selection", "value": "inset 0 -3px var(--accent)", "purpose": "Active navigation underline, not elevation." }
     ],
     "motion": [
       { "name": "source-reveal", "value": "source-reveal 0.6s cubic-bezier(0.16, 1, 0.3, 1)", "purpose": "Lyric-source background animates from var(--selected) to transparent." },
+      { "name": "generation-step-state", "value": "background-color 160ms ease-out, border-color 160ms ease-out", "purpose": "Current generation step changes state without an entrance animation; disabled under reduced motion." },
       { "name": "reduced-motion", "value": "animation: none !important; transition: none !important; scroll-behavior: auto !important;", "purpose": "Applied to all elements and pseudo-elements under prefers-reduced-motion: reduce." }
     ],
     "breakpoints": [
+      { "name": "narrow-generation-max", "value": "26rem" },
       { "name": "compact-shell-max", "value": "48rem" },
       { "name": "compact-review-max", "value": "75rem" },
       { "name": "wide-work-min", "value": "100rem" }
@@ -62,8 +64,8 @@
       "name": "Primary Button",
       "kind": "button",
       "refersTo": "button-primary",
-      "description": "Explicit primary action; paid actions still require consent and confirmation.",
-      "html": "<button class=\"ds-primary\" type=\"button\">Estimate voice + music</button>",
+      "description": "Root advertiser-red action used by sign-in and administration. The jingle workspace overrides the accent to green; generation needs no consent modal.",
+      "html": "<button class=\"ds-primary\" type=\"button\">Request access</button>",
       "css": ".ds-primary{font:700 1rem/1.4 \"Helvetica Neue\",Arial,sans-serif;min-height:2.75rem;padding:.65rem 1rem;border:1px solid transparent;border-radius:4px;color:var(--surface);background:var(--accent);cursor:pointer}.ds-primary:hover:not(:disabled){background:var(--accent-strong)}.ds-primary:focus-visible{outline:3px solid #634a00;outline-offset:4px}.ds-primary:disabled{opacity:.6;cursor:not-allowed}"
     },
     {
@@ -71,40 +73,31 @@
       "kind": "button",
       "refersTo": "button-secondary",
       "description": "Listening, inspecting, and cancelling without primary-action emphasis.",
-      "html": "<button class=\"ds-secondary\" type=\"button\">View brief</button>",
+      "html": "<button class=\"ds-secondary\" type=\"button\">Load protected audio</button>",
       "css": ".ds-secondary{font:700 1rem/1.4 \"Helvetica Neue\",Arial,sans-serif;min-height:2.75rem;padding:.65rem 1rem;border:1px solid #aaa09e;border-radius:4px;color:var(--ink);background:var(--surface);cursor:pointer}.ds-secondary:hover:not(:disabled){background:#faeeed;border-color:var(--accent)}.ds-secondary:focus-visible{outline:3px solid #634a00;outline-offset:4px}.ds-secondary:disabled{opacity:.6;cursor:not-allowed}"
-    },
-    {
-      "name": "Advertiser Shell Action",
-      "kind": "button",
-      "refersTo": "button-shell",
-      "description": "Outlined rail action on the advertiser-red shell.",
-      "html": "<div class=\"ds-shell\"><button class=\"ds-shell-action\" type=\"button\">Enter or upload brief</button></div>",
-      "css": ".ds-shell{padding:1.25rem;background:var(--accent)}.ds-shell-action{font:700 .85rem/1.4 \"Helvetica Neue\",Arial,sans-serif;min-height:2.75rem;width:100%;padding:.65rem 1rem;border:1px solid #e89ba1;border-radius:4px;background:transparent;color:var(--surface);text-align:left;cursor:pointer}.ds-shell-action:hover:not(:disabled){background:var(--accent-strong)}.ds-shell-action:focus-visible{outline:3px solid white;outline-offset:4px}.ds-shell-action:disabled{opacity:.6;cursor:not-allowed}@media(max-width:48rem){.ds-shell-action{font-size:.8rem;text-align:center}}"
     },
     {
       "name": "Text Field",
       "kind": "input",
       "refersTo": "field",
       "description": "Native labelled field; actual validation and disabled state remain native.",
-      "html": "<label class=\"ds-field-label\">Brand name<input class=\"ds-field\" type=\"text\" placeholder=\"Brand name\" maxlength=\"400\" required></label>",
+      "html": "<label class=\"ds-field-label\">Brand transcription<input class=\"ds-field\" type=\"text\" required></label>",
       "css": ".ds-field-label{display:grid;gap:.4rem;font:700 1rem/1.55 \"Helvetica Neue\",Arial,sans-serif;color:var(--ink)}.ds-field{font:400 1rem/1.55 \"Helvetica Neue\",Arial,sans-serif;width:100%;max-width:44rem;min-height:2.75rem;padding:.65rem .75rem;border:1px solid #928383;border-radius:4px;color:var(--ink);background:var(--surface);caret-color:var(--accent)}.ds-field::placeholder{color:var(--muted);opacity:1}.ds-field:focus-visible{outline:3px solid #634a00;outline-offset:4px}"
     },
     {
-      "name": "Brief Section Navigation",
+      "name": "Workspace Navigation",
       "kind": "nav",
       "refersTo": "navigation-item",
-      "description": "Text navigation with an inset red selected underline.",
-      "html": "<nav class=\"ds-nav\" aria-label=\"Active brief sections\"><button class=\"ds-nav-item\" type=\"button\" aria-pressed=\"false\">Create</button><button class=\"ds-nav-item\" type=\"button\" aria-pressed=\"true\">Listen &amp; review</button></nav>",
-      "css": ".ds-nav{display:flex;flex-wrap:wrap;gap:2rem;border-bottom:1px solid var(--line);margin:2rem 0}.ds-nav-item{font:700 1rem/1.55 \"Helvetica Neue\",Arial,sans-serif;min-height:2.75rem;padding:.6rem 0;border:0;border-radius:0;color:var(--muted);background:transparent;cursor:pointer}.ds-nav-item:hover:not(:disabled){color:var(--accent-strong);background:#faeeed}.ds-nav-item[aria-pressed=true]{color:var(--accent-strong);box-shadow:inset 0 -3px var(--accent)}.ds-nav-item:focus-visible{outline:3px solid #634a00;outline-offset:4px}.ds-nav-item:disabled{opacity:.6;cursor:not-allowed}@media(max-width:48rem){.ds-nav{margin-block:1.5rem}.ds-nav-item{font-size:.85rem}}"
+      "description": "Header navigation separates creation from access administration; the selected text button has an inset red underline.",
+      "html": "<nav class=\"ds-nav\" aria-label=\"Workspace sections\"><button class=\"ds-nav-item\" type=\"button\" aria-pressed=\"true\">Workspace</button><button class=\"ds-nav-item\" type=\"button\" aria-pressed=\"false\">Manage access</button></nav>",
+      "css": ".ds-nav{display:flex;flex-wrap:wrap;gap:.5rem}.ds-nav-item{font:700 1rem/1.55 \"Helvetica Neue\",Arial,sans-serif;min-height:2.75rem;padding:.6rem 1rem;border:0;border-radius:0;color:var(--muted);background:transparent;cursor:pointer}.ds-nav-item:hover:not(:disabled){color:var(--accent-strong);background:#faeeed}.ds-nav-item[aria-pressed=true]{color:var(--accent-strong);box-shadow:inset 0 -3px var(--accent)}.ds-nav-item:focus-visible{outline:3px solid #634a00;outline-offset:4px}.ds-nav-item:disabled{opacity:.6;cursor:not-allowed}@media(max-width:48rem){.ds-nav-item{font-size:.85rem;padding-inline:.65rem}}"
     },
     {
-      "name": "Selected Lyric",
-      "kind": "card",
-      "refersTo": "lyric-selected",
-      "description": "Selected accepted draft; retained line breaks and an explicit selection label.",
-      "html": "<article class=\"ds-lyric\"><div class=\"ds-lyric-heading\"><h3>Option 1</h3><span>Selected for audio</span></div><p class=\"ds-lyric-text\">Selected saved lyric text</p><div class=\"ds-lyric-actions\"><button class=\"ds-lyric-select\" type=\"button\" aria-pressed=\"true\">Selected lyrics</button><button class=\"ds-lyric-estimate\" type=\"button\">Estimate voice + music</button></div></article>",
-      "css": ".ds-lyric{font:400 1rem/1.55 \"Helvetica Neue\",Arial,sans-serif;color:var(--ink);padding:1.5rem 1.25rem;border-top:1px solid var(--line);border-radius:4px;background:var(--selected);outline:1px solid #ad8d17;outline-offset:-1px}.ds-lyric-heading{display:flex;align-items:center;justify-content:space-between;gap:1.25rem;margin-bottom:.5rem}.ds-lyric-heading h3{margin:0;font-size:1.25rem;line-height:1.2;overflow-wrap:anywhere;text-wrap:balance}.ds-lyric-heading span{font-size:.85rem;font-weight:700}.ds-lyric-text{white-space:pre-wrap;overflow-wrap:anywhere;max-width:72ch}.ds-lyric-actions{display:flex;flex-wrap:wrap;gap:.65rem;margin-top:1rem}.ds-lyric-select,.ds-lyric-estimate{font:700 1rem/1.4 \"Helvetica Neue\",Arial,sans-serif;min-height:2.75rem;padding:.65rem 1rem;border:1px solid transparent;border-radius:4px;cursor:pointer}.ds-lyric-select{background:var(--surface);color:var(--ink);border-color:#aaa09e}.ds-lyric-estimate{background:var(--accent);color:var(--surface)}.ds-lyric-select:hover:not(:disabled){background:#faeeed;border-color:var(--accent)}.ds-lyric-estimate:hover:not(:disabled){background:var(--accent-strong)}.ds-lyric button:focus-visible{outline:3px solid #634a00;outline-offset:4px}.ds-lyric button:disabled{opacity:.6;cursor:not-allowed}@media(max-width:48rem){.ds-lyric-heading{align-items:start;gap:.75rem;flex-wrap:wrap}}"
+      "name": "Jingle Composer",
+      "kind": "custom",
+      "description": "Current composer with inline estimate and direct generation. Scoped green and blue-gray overrides and larger corners come from current CSS, not the preserved DESIGN.md token map. Illustrative amounts are not billing evidence.",
+      "html": "<section class=\"ds-composer\"><form><label for=\"ds-description\">Describe your jingle</label><p class=\"ds-help\">Include the business or product name and the sound you want. Add an offer or a call to action if you have one.</p><textarea id=\"ds-description\" maxlength=\"400\" required placeholder=\"An upbeat jingle for Cedar Loop Bike Repair, with a bright synth hook for spring tune-ups.\"></textarea><p class=\"ds-count\">0 / 400 characters</p><div class=\"ds-cost\"><strong>Maximum estimated cost: $0.50</strong><p>AI and safety: $0.30 &middot; Speech: $0.20. Hosting is not included.</p><p>Estimates are rounded up to the nearest cent for display.</p><p>Generate starts paid provider calls. Actual charges may differ.</p></div><div class=\"ds-actions\"><button type=\"button\">Generate jingle</button></div></form></section>",
+      "css": ".ds-composer{--ink:#152433;--muted:#415165;--paper:#f3f5f8;--accent:#286451;--accent-strong:#1d4e3e;padding:1rem;color:var(--ink);background:var(--paper);font:400 1rem/1.55 \"Helvetica Neue\",Arial,sans-serif}.ds-composer form{display:grid;gap:.6rem;min-width:0;margin-top:1.5rem}.ds-composer label{font-weight:700}.ds-help{margin:0 0 .2rem;color:var(--muted);font-size:.9rem;max-width:72ch}.ds-composer textarea{font:inherit;width:100%;min-height:9rem;padding:.65rem .75rem;border:1px solid #687b8f;border-radius:.65rem;color:var(--ink);background:var(--surface);resize:vertical;caret-color:var(--accent)}.ds-composer textarea::placeholder{color:var(--muted);opacity:1}.ds-count{margin:0;color:var(--muted);font-size:.85rem;text-align:right}.ds-cost{margin:.65rem 0;padding:1.15rem;border-radius:.8rem;color:#f4f8fc;background:#152c42;overflow-wrap:anywhere}.ds-cost strong{color:#f8edb7;font-size:1.1rem;font-variant-numeric:tabular-nums}.ds-cost p{margin:.4rem 0 0;color:#dce7f1;font-size:.9rem;max-width:72ch}.ds-actions{display:flex;flex-wrap:wrap;gap:.65rem;margin-top:1rem}.ds-composer button{font:700 1rem/1.4 \"Helvetica Neue\",Arial,sans-serif;min-height:2.75rem;padding:.65rem 1rem;border:1px solid transparent;border-radius:4px;color:white;background:var(--accent);cursor:pointer}.ds-composer button:hover:not(:disabled){background:var(--accent-strong)}.ds-composer :focus-visible{outline:3px solid #286451;outline-offset:4px}.ds-composer button:disabled{opacity:.6;cursor:not-allowed}"
     },
     {
       "name": "Evaluation Badge",
@@ -115,37 +108,43 @@
       "css": ".ds-badge{display:inline-flex;align-items:center;gap:.5rem;margin:.5rem 0;padding:.2rem .6rem;border:1px solid var(--line);border-radius:4px;font:700 .8rem/1.55 \"Helvetica Neue\",Arial,sans-serif;color:var(--ink)}.ds-badge[data-status=Pass]{color:#15552f;border-color:#9ac5a5;background:#e6f4e9}.ds-badge[data-status=Fail]{color:var(--danger);border-color:#b75a63;background:#fff0ee}"
     },
     {
-      "name": "Review Filters and Status",
+      "name": "Review and Evidence Disclosure",
       "kind": "custom",
       "refersTo": "review-disclosure",
-      "description": "Native disclosure keeps review filters available outside the primary listening flow.",
-      "html": "<details class=\"ds-review\"><summary>Review filters and status</summary><label>Results from<select><option>All runs for this brief</option></select></label><p>Listen first. Compare versions, then record your review. Evaluation status never blocks playback.</p></details>",
-      "css": ".ds-review{min-width:0;font:400 1rem/1.55 \"Helvetica Neue\",Arial,sans-serif;color:var(--ink)}.ds-review summary{cursor:pointer;font-size:.9rem;font-weight:700;min-height:2.75rem;padding-block:.5rem;color:var(--muted)}.ds-review label{display:grid;gap:.5rem;font-size:.85rem;font-weight:700}.ds-review select{font:inherit;width:100%;max-width:44rem;min-height:2.75rem;padding:.65rem .75rem;border:1px solid #928383;border-radius:4px;color:var(--ink);background:var(--surface);caret-color:var(--accent)}.ds-review p{max-width:72ch;color:var(--muted)}.ds-review summary:focus-visible,.ds-review select:focus-visible{outline:3px solid #634a00;outline-offset:4px}"
+      "description": "Native inline disclosure from current jingle outputs; review and protected evidence remain separate from playback.",
+      "html": "<details class=\"ds-review\"><summary>Review and evidence</summary><p>AI-generated demo; human review is required before broadcast.</p><p>Review status: Pending</p><label>Self rating<select required><option value=\"\">Select a rating</option><option>Usable with minor edits</option><option>Usable with major edits</option><option>Not usable</option></select></label></details>",
+      "css": ".ds-review{--ink:#152433;--muted:#415165;--accent:#286451;min-width:0;font:400 1rem/1.55 \"Helvetica Neue\",Arial,sans-serif;color:var(--ink);margin-top:.75rem}.ds-review summary{cursor:pointer;font-weight:700;min-height:2.75rem;padding-block:.5rem}.ds-review label{display:grid;gap:.4rem;font-weight:700}.ds-review select{font:inherit;width:100%;max-width:44rem;min-height:2.75rem;padding:.65rem .75rem;border:1px solid #928383;border-radius:4px;color:var(--ink);background:var(--surface);caret-color:var(--accent)}.ds-review p{max-width:72ch}.ds-review summary:focus-visible,.ds-review select:focus-visible{outline:3px solid #286451;outline-offset:4px}"
     },
     {
-      "name": "Audio Version",
+      "name": "Jingle Output",
       "kind": "custom",
       "refersTo": "audio-version",
-      "description": "Native playback, source metadata, and a separate review action; no provider or audio asset is embedded.",
-      "html": "<article class=\"ds-version\"><div class=\"ds-playback\"><button class=\"ds-version-button\" type=\"button\">Listen to version 1</button><audio controls preload=\"none\" aria-label=\"Play version 1\"></audio></div><div class=\"ds-version-description\"><h3>Version 1</h3><p>Audio ready</p><p class=\"ds-version-muted\">Original brief script; no selected lyric draft</p><p class=\"ds-version-state\">Human review not recorded</p></div><button class=\"ds-version-button\" type=\"button\">Review this version</button></article>",
-      "css": ".ds-version{display:grid;grid-template-columns:minmax(12rem,.85fr) minmax(0,1.35fr) auto;align-items:center;gap:1.5rem;padding:1.5rem 1rem;border-bottom:1px solid var(--line);font:400 1rem/1.55 \"Helvetica Neue\",Arial,sans-serif;color:var(--ink)}.ds-version[data-selected=true]{background:var(--selected);outline:1px solid #ad8d17;outline-offset:-1px;border-radius:4px}.ds-playback{min-width:0}.ds-version-button{font:700 1rem/1.4 \"Helvetica Neue\",Arial,sans-serif;min-height:2.75rem;padding:.65rem 1rem;border:1px solid #aaa09e;border-radius:4px;color:var(--ink);background:var(--surface);cursor:pointer}.ds-playback .ds-version-button{width:100%}.ds-version-button:hover:not(:disabled){background:#faeeed;border-color:var(--accent)}.ds-version-button:focus-visible,.ds-playback audio:focus-visible{outline:3px solid #634a00;outline-offset:4px}.ds-version-button:disabled{opacity:.6;cursor:not-allowed}.ds-playback audio{display:block;width:100%;min-width:0;height:2.6rem;margin-top:.65rem}.ds-version-description h3{margin:0 0 .5rem;font-size:1.25rem;line-height:1.2;overflow-wrap:anywhere;text-wrap:balance}.ds-version-description p{margin:.35rem 0;font-size:.85rem;max-width:72ch}.ds-version-muted,.ds-version-state{color:var(--muted)}.ds-version-description .ds-version-state{font-size:.8rem}@media(max-width:75rem){.ds-version{grid-template-columns:minmax(11rem,.8fr) minmax(0,1fr)}.ds-version>.ds-version-button{grid-column:2;justify-self:start}}@media(max-width:48rem){.ds-version{grid-template-columns:minmax(0,1fr);padding:1.25rem;gap:1rem}.ds-version-description{grid-row:1}.ds-version>.ds-version-button{grid-column:1;justify-self:stretch}.ds-playback{width:100%}}"
+      "description": "Current single-column output with browser-owned playback. The audio control illustrates the loaded state only; this snippet performs no protected request.",
+      "html": "<section class=\"ds-output\"><h4>Voice and music</h4><div class=\"ds-playback\"><button type=\"button\">Reload protected audio</button><audio controls preload=\"none\" aria-label=\"Spoken jingle audio preview\"></audio></div><details><summary>Review and evidence</summary><p>AI-generated demo; human review is required before broadcast.</p></details></section>",
+      "css": ".ds-output{--ink:#152433;--accent:#286451;max-width:52rem;padding:1rem 0;font:400 1rem/1.55 \"Helvetica Neue\",Arial,sans-serif;color:var(--ink)}.ds-output h4{margin:0 0 .6rem;font-size:1.1rem;line-height:1.2;overflow-wrap:anywhere;text-wrap:balance}.ds-output button{font:700 1rem/1.4 \"Helvetica Neue\",Arial,sans-serif;min-height:2.75rem;padding:.65rem 1rem;border:1px solid #aaa09e;border-radius:4px;color:var(--ink);background:var(--surface);cursor:pointer}.ds-output button:hover:not(:disabled){background:#faeeed;border-color:var(--accent)}.ds-output :focus-visible{outline:3px solid #286451;outline-offset:4px}.ds-output button:disabled{opacity:.6;cursor:not-allowed}.ds-playback audio{display:block;width:100%;max-width:30rem;min-width:0;height:2.6rem;margin-top:.65rem}.ds-output details{margin-top:.75rem}.ds-output summary{cursor:pointer;font-weight:700;min-height:2.75rem;padding-block:.5rem}.ds-output p{max-width:72ch}"
     },
     {
-      "name": "Paid Estimate Dialog",
+      "name": "Budget Limit Dialog",
       "kind": "custom",
       "refersTo": "estimate-dialog",
-      "description": "Static open preview; production uses showModal, server-bound content, cancellation, and explicit confirmation.",
-      "html": "<dialog class=\"ds-estimate\" open aria-labelledby=\"ds-estimate-title\"><div class=\"ds-estimate-content\"><h2 id=\"ds-estimate-title\">Confirm this Azure voice estimate</h2><p>Server-computed estimate and selected advertiser appear here.</p><div class=\"ds-estimate-lyric\"><p><strong>Option 1: Saved hook</strong></p><p class=\"ds-estimate-text\">Full saved lyric text appears here.</p></div><p class=\"ds-estimate-muted\">Confirmation is bound to the selected lyric draft and server-computed estimate.</p><div class=\"ds-estimate-actions\"><button class=\"ds-estimate-cancel\" type=\"button\">Do not render</button><button class=\"ds-estimate-confirm\" type=\"button\">Confirm and render</button></div></div></dialog>",
-      "css": ".ds-estimate{width:min(100% - 2rem,35rem);max-height:calc(100dvh - 2rem);overflow:auto;padding:0;border:1px solid var(--line);border-radius:6px;color:var(--ink);background:var(--paper);box-shadow:0 1.5rem 5rem rgb(0 0 0 / 25%);font:400 1rem/1.55 \"Helvetica Neue\",Arial,sans-serif}.ds-estimate::backdrop{background:rgb(34 43 53 / 65%)}.ds-estimate-content{padding:clamp(1.5rem,4vw,2.5rem)}.ds-estimate h2{margin:0 0 .75rem;font-size:1.65rem;line-height:1.2;letter-spacing:-.025em;overflow-wrap:anywhere;text-wrap:balance}.ds-estimate p{max-width:72ch}.ds-estimate-lyric{margin-block:1.25rem;padding:1rem;border:1px solid #ad8d17;border-radius:4px;background:var(--selected)}.ds-estimate-lyric p{margin:0;font-size:.95rem}.ds-estimate-lyric .ds-estimate-text{margin-top:.65rem;white-space:pre-wrap;overflow-wrap:anywhere}.ds-estimate-muted{color:var(--muted)}.ds-estimate-actions{display:flex;flex-wrap:wrap;gap:.65rem;margin-top:1rem}.ds-estimate button{font:700 1rem/1.4 \"Helvetica Neue\",Arial,sans-serif;min-height:2.75rem;padding:.65rem 1rem;border:1px solid transparent;border-radius:4px;cursor:pointer}.ds-estimate .ds-estimate-cancel{color:var(--ink);background:var(--surface);border-color:#aaa09e}.ds-estimate-confirm{color:var(--surface);background:var(--accent)}.ds-estimate .ds-estimate-cancel:hover:not(:disabled){background:#faeeed;border-color:var(--accent)}.ds-estimate-confirm:hover:not(:disabled){background:var(--accent-strong)}.ds-estimate button:focus-visible{outline:3px solid #634a00;outline-offset:4px}.ds-estimate button:disabled{opacity:.6;cursor:not-allowed}"
+      "description": "Static open preview of the administrative dialog. Production uses showModal, validation, Escape cancellation, and focus return; no generation consent is implied.",
+      "html": "<dialog class=\"ds-budget\" open aria-labelledby=\"ds-budget-title\"><div class=\"ds-budget-content\"><h4 id=\"ds-budget-title\">Edit budget limit</h4><p>Editing: Shared AI and safety</p><form><label>Budget limit (USD)<input type=\"text\" inputmode=\"decimal\" pattern=\"[0-9]{1,8}(\\.[0-9]{1,12})?\" maxlength=\"21\" required value=\"10.50\"></label><p>Enter the new total limit, for example 5 or 10.50. Raising a shared limit does not enable disabled services or change per-action caps.</p><div class=\"ds-budget-actions\"><button class=\"ds-budget-save\" type=\"button\">Save budget limit</button><button class=\"ds-budget-cancel\" type=\"button\">Cancel</button></div></form></div></dialog>",
+      "css": ".ds-budget{position:relative;width:min(100% - 2rem,35rem);max-height:calc(100dvh - 2rem);overflow:auto;padding:0;border:1px solid var(--line);border-radius:6px;color:var(--ink);background:var(--paper);box-shadow:0 1.5rem 5rem rgb(0 0 0 / 25%);font:400 1rem/1.55 \"Helvetica Neue\",Arial,sans-serif}.ds-budget::backdrop{background:rgb(34 43 53 / 65%)}.ds-budget-content{padding:clamp(1.5rem,4vw,2.5rem)}.ds-budget h4{margin:1.25rem 0 .6rem;font-size:1.1rem;line-height:1.2;overflow-wrap:anywhere;text-wrap:balance}.ds-budget p{max-width:72ch;overflow-wrap:anywhere}.ds-budget form{display:grid;gap:1rem;max-width:44rem;margin-top:1.5rem}.ds-budget label{display:grid;gap:.4rem;font-weight:700}.ds-budget input{font:inherit;width:100%;min-height:2.75rem;padding:.65rem .75rem;border:1px solid #928383;border-radius:4px;color:var(--ink);background:var(--surface);caret-color:var(--accent)}.ds-budget form p,.ds-budget-actions{margin:0}.ds-budget-actions{display:flex;flex-wrap:wrap;gap:.65rem}.ds-budget button{font:700 1rem/1.4 \"Helvetica Neue\",Arial,sans-serif;min-height:2.75rem;padding:.65rem 1rem;border:1px solid transparent;border-radius:4px;cursor:pointer}.ds-budget-save{color:var(--surface);background:var(--accent)}.ds-budget-save:hover:not([aria-disabled=true]){background:var(--accent-strong)}.ds-budget .ds-budget-cancel{color:var(--ink);background:var(--surface);border-color:#aaa09e}.ds-budget .ds-budget-cancel:hover:not([aria-disabled=true]){background:#faeeed;border-color:var(--accent)}.ds-budget :focus-visible{outline:3px solid #634a00;outline-offset:4px}.ds-budget button[aria-disabled=true]{opacity:.6;cursor:not-allowed}"
+    },
+    {
+      "name": "Generation Step",
+      "kind": "card",
+      "description": "Server-reported progress step with timing and native diagnostics disclosure. The green scoped palette and rounded step shape are current source behavior, not additions to preserved global tokens.",
+      "html": "<ol class=\"ds-steps\" role=\"list\"><li data-state=\"active\" aria-current=\"step\"><span class=\"ds-number\" aria-hidden=\"true\">1</span><div><h3>Compose music</h3><p>Illustrative progress preview; no provider is running.</p><p class=\"ds-timing\">Timing unavailable</p><details><summary>Step diagnostics</summary><p>Step diagnostics unavailable.</p></details></div><span class=\"ds-state\">In progress</span></li></ol>",
+      "css": ".ds-steps{--ink:#152433;--muted:#415165;--line:#cbd4df;list-style:none;display:grid;gap:.5rem;position:relative;margin:0;padding:0 0 0 2.6rem;font:400 1rem/1.55 \"Helvetica Neue\",Arial,sans-serif;color:var(--ink)}.ds-steps li{position:relative;display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:start;gap:.45rem;padding:.65rem .8rem;border:1px solid var(--line);border-radius:.7rem;background:white;transition:background-color 160ms ease-out,border-color 160ms ease-out}.ds-steps h3{margin:0;font-size:1.05rem;line-height:1.2;overflow-wrap:anywhere;text-wrap:initial}.ds-steps p{margin:.18rem 0 0;color:var(--muted);font-size:.875rem}.ds-steps .ds-timing{font-size:.8rem;font-variant-numeric:tabular-nums}.ds-number{position:absolute;left:-2.65rem;top:.62rem;display:grid;place-items:center;width:1.9rem;height:1.9rem;border-radius:50%;background:#36536f;color:white;font-weight:700}.ds-state{font-size:.75rem;font-weight:700;color:var(--muted)}.ds-steps li[data-state=active]{background:#e1efe8;border-color:#286451}.ds-steps li[data-state=active] :is(.ds-number,.ds-state){background:#286451;color:white}.ds-steps li[data-state=active] .ds-state{border-radius:.25rem;padding:.1rem .35rem}.ds-steps li[data-state=complete] .ds-state{color:#1d4e3e}.ds-steps details{margin-top:.35rem;overflow-wrap:anywhere}.ds-steps summary{cursor:pointer;font-size:.875rem;font-weight:700;min-height:2.75rem;padding-block:.5rem}.ds-steps summary:focus-visible{outline:3px solid #286451;outline-offset:4px}@media(max-width:26rem){.ds-steps li{grid-template-columns:minmax(0,1fr)}}@media(prefers-reduced-motion:reduce){.ds-steps li{transition:none}}@media(forced-colors:active){.ds-steps li[data-state=active]{outline:2px solid Highlight;outline-offset:-2px}}"
     }
   ],
   "narrative": {
     "northStar": "Campaign Color",
-    "overview": "A red advertiser navigation shell frames white paper work areas and dark ink.\nThe interface is precise, restrained, and familiar to ad sellers. Color supplies\norientation; a workhorse sans-serif carries the working content without spectacle.\n\nControls retain native expectations, compact proportions, thin rules, and small\ncorners. Selected lyrics and their audio source receive the yellow emphasis.\nListening, paid confirmation, and human review remain distinct, legible actions.",
+    "overview": "A red brand block anchors a warm white workspace with dark ink.\nThe interface is precise, restrained, and familiar to ad sellers. Color supplies\norientation; a workhorse sans-serif carries the working content without spectacle.\n\nControls retain native expectations, compact proportions, thin rules, and small\ncorners. The prompt, estimate, and primary action form one group. The result\nlist keeps playback, cost, and review status distinct.",
     "keyCharacteristics": [
-      "Red advertiser shell and paper work areas",
+      "Red branding and paper work areas",
       "Dark ink and approved workhorse sans-serif typography",
-      "Yellow emphasis for selected lyrics and linked audio",
       "Flat sections, thin rules, and small control corners",
       "Native controls and explicit human approval safeguards"
     ],
@@ -155,11 +154,11 @@
       { "name": "The Flat Work Area Rule", "body": "Keep working sections flat; reserve lifted depth for\nthe confirmation dialog.", "section": "elevation" }
     ],
     "dos": [
-      "Do use the red advertiser shell, paper work areas, and dark working text.",
-      "Do preserve native inputs, audio controls, disclosure, and modal behavior.",
+      "Do use red branding, paper work areas, and dark working text.",
+      "Do preserve native inputs, audio controls, and disclosure.",
       "Do pair selection color with explicit state text and accessible control state.",
-      "Do show the exact lyric option, hook, and full text before paid confirmation.",
-      "Do preserve permissions, paid consent, held drafts, provenance, and human approval.",
+      "Do show estimated spend before generation and display actual charges separately.",
+      "Do distinguish screened lyrics and generated audio from broadcast approval.",
       "Do respect reduced motion and retain visible keyboard focus."
     ],
     "donts": [

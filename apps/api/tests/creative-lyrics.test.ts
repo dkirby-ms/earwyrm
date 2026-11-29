@@ -182,7 +182,7 @@ describe("four-attempt fail-closed writer", () => {
       ? "A bell that sounds like a doorbell" : "Feel free to visit";
     if (scenario === "contextual_imitation") backend.preflight.mockResolvedValue({ english: true, artist_imitation: true, risky_claims: false });
     if (scenario === "contextual_risk") backend.assess.mockResolvedValue({ english: true, grounded: true, risky_claims: true });
-    const result = await new LyricWriter(backend).write(request);
+    const result = await new LyricWriter(backend, undefined, { EARWYRM_LYRICS_REQUIRE_HUMAN_REVIEW: "true" }).write(request);
     expect(result.status).toBe(scenario === "contextual_imitation" ? "rejected" : scenario === "contextual_risk" ? "human_review_required" : "accepted");
     expect(backend.preflight).toHaveBeenCalledTimes(1);
     expect(backend.screen).toHaveBeenCalledTimes(scenario === "contextual_imitation" ? 0 : 1);
@@ -202,7 +202,7 @@ describe("four-attempt fail-closed writer", () => {
     const request = request_fixture(), backend = backend_fixture();
     request.creative_direction = "Promote a sale";
     backend.preflight.mockResolvedValue({ english: true, artist_imitation: false, risky_claims: true });
-    const result = await new LyricWriter(backend).write(request);
+    const result = await new LyricWriter(backend, undefined, { EARWYRM_LYRICS_REQUIRE_HUMAN_REVIEW: "true" }).write(request);
     expect(result.status).toBe("human_review_required");
     expect(backend.screen).toHaveBeenCalledTimes(1);
   });
@@ -278,7 +278,7 @@ describe("four-attempt fail-closed writer", () => {
       backend.screen.mockResolvedValue({
         moderation_passed: scenario !== "moderation", protected_material_detected: scenario === "protected",
       });
-      const result = await new LyricWriter(backend, "browser_jingle").write(request);
+      const result = await new LyricWriter(backend, "browser_jingle", { EARWYRM_LYRICS_REQUIRE_HUMAN_REVIEW: "true" }).write(request);
       expect(result.status).toBe(scenario === "ungrounded" ? "retry_exhausted" : scenario === "risk"
         ? "human_review_required" : scenario === "unavailable" ? "unavailable" : "rejected");
       expect(backend.generate).toHaveBeenCalledTimes(3);
@@ -348,13 +348,29 @@ describe("four-attempt fail-closed writer", () => {
     expect(result.status).toBe("rejected"); expect(result.output).toBeNull(); expect(result.reasons).toEqual(reasons);
     expect(backend.generate).toHaveBeenCalledTimes(1);
   });
-  it.each(["preflight", "assessment", "price", "superlative", "regulated"])("holds %s risk after screening", async source => {
+  it.each(
+    [undefined, "false", "true"].flatMap(value =>
+      ["preflight", "assessment", "price", "superlative", "regulated", "lyrics"].map(source => ({ value, source }))),
+  )("applies risk configuration $value to $source after screening", async ({ value, source }) => {
     const request = request_fixture(), backend = backend_fixture();
     if (source === "preflight") backend.preflight.mockResolvedValue({ english: true, artist_imitation: false, risky_claims: true });
     else if (source === "assessment") backend.assess.mockResolvedValue({ english: true, grounded: true, risky_claims: true });
+    else if (source === "lyrics") {
+      const draft = draft_fixture(), hook = draft.hook.replace("a tune", "the best tune");
+      backend.generate.mockResolvedValue(JSON.stringify({
+        ...draft, hook, lyrics: `${hook}\n${draft.cta}`, syllables_per_line: [9, 8],
+      }));
+    }
     else request.brief.approved_claims.push(({ price: "Tune ups cost ten dollars", superlative: "The best tune ups", regulated: "Health clinic services" })[source]!);
-    const result = await new LyricWriter(backend).write(request);
-    expect(result.status).toBe("human_review_required"); expect(result.output).not.toBeNull(); expect(backend.screen).toHaveBeenCalledTimes(1);
+    const result = await new LyricWriter(backend, undefined, { EARWYRM_LYRICS_REQUIRE_HUMAN_REVIEW: value }).write(request);
+    expect(result.status).toBe(value === "true" ? "human_review_required" : "accepted");
+    expect(result.reasons).toEqual(value === "true" ? ["risky_claims_require_human_review"] : []);
+    expect(result.output).not.toBeNull(); expect(backend.screen).toHaveBeenCalledTimes(1);
+  });
+  it.each(["", "TRUE", "yes"])("rejects invalid human-review configuration %s", value => {
+    expect(() => new LyricWriter(backend_fixture(), undefined, {
+      EARWYRM_LYRICS_REQUIRE_HUMAN_REVIEW: value,
+    })).toThrow("EARWYRM_LYRICS_REQUIRE_HUMAN_REVIEW must be true or false");
   });
   it.each(["explicit", "preflight", "input_language", "output_language", "refusal"])("rejects %s without evasion", async source => {
     const request = request_fixture(), backend = backend_fixture();

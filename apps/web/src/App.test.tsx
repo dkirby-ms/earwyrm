@@ -283,6 +283,29 @@ afterEach(() => {
 })
 
 describe('Jingle workspace', () => {
+  it.each([
+    ['0', '0.00'],
+    ['0.000000000001', '0.01'],
+    ['0.070000000000', '0.07'],
+    ['0.999999999999', '1.00'],
+    ['1.230000000001', '1.24'],
+  ])('rounds the displayed estimate %s up to %s without changing recorded actuals', async (raw, displayed) => {
+    const user = userEvent.setup()
+    const preciseEstimate = { model_and_safety_max_usd: raw, speech_max_usd: raw, total_max_usd: raw }
+    installMocks({ history: {
+      estimate: preciseEstimate, unavailable_reason: null,
+      runs: [{ ...run, attempt: { ...run.attempt, jingle_estimate: preciseEstimate, estimated_cost_usd: raw, actual_cost_usd: '0.015', jingle_ai_actual_cost_usd: '0.025' } }],
+    } })
+    render(<App />)
+    await signIn(user)
+    expect(await screen.findByText(`Maximum estimated cost: $${displayed}`)).toBeVisible()
+    expect(screen.getByText(`AI and safety: $${displayed} · Speech: $${displayed}. Hosting is not included.`)).toBeVisible()
+    expect(screen.getByText(`Estimated max: $${displayed} · Speech estimate after generation: $${displayed}`)).toBeVisible()
+    await user.click(screen.getByText('Attempt attempt-1 · awaiting_reconciliation'))
+    expect(screen.getByText(`Speech estimate: $${displayed}`)).toBeVisible()
+    expect(screen.getByText('Actual cost: $0.040 (AI services and Speech; hosting excluded)')).toBeVisible()
+  })
+
   it('creates one paid jingle directly from text and plays protected audio', async () => {
     const user = userEvent.setup()
     const { fetchMock } = installMocks()
@@ -316,11 +339,20 @@ describe('Jingle workspace', () => {
       waitForGeneration: pending,
       progressStage: () => stage,
       progressSnapshot: generated => {
-        if (generated) return { stage: 'safety', stage_durations_ms: { brief: 1800, lyrics: 2200, safety: 1500 }, current_stage_elapsed_ms: null }
+        if (generated) return {
+          stage: 'safety', stage_durations_ms: { brief: 1800, lyrics: 2200, safety: 1500 }, current_stage_elapsed_ms: null,
+          stage_diagnostics: {
+            lyrics: { summary: '2 writing attempts; outcome: accepted.' },
+            safety: { summary: 'Generation stopped: moderation_rejected.', provider_calls: 2, last_operation: 'moderation', last_http_status: 400, error_code: 'content_filter' },
+          },
+        }
         if (stage === 'lyrics') {
           return revisitedLyrics
             ? { stage: 'lyrics', stage_durations_ms: { brief: 1800, lyrics: 2200 }, current_stage_elapsed_ms: 700 }
-            : { stage: 'lyrics', stage_durations_ms: { brief: 1800, lyrics: 900 }, current_stage_elapsed_ms: 1300 }
+            : {
+              stage: 'lyrics', stage_durations_ms: { brief: 1800, lyrics: 900 }, current_stage_elapsed_ms: 1300,
+              stage_diagnostics: { lyrics: { provider_calls: 3, last_operation: 'generate', last_http_status: 200 } },
+            }
         }
         return { stage: 'safety', stage_durations_ms: { brief: 1800, lyrics: 2200, safety: 400 }, current_stage_elapsed_ms: 600 }
       },
@@ -336,6 +368,11 @@ describe('Jingle workspace', () => {
     expect(brief).toHaveTextContent('Done')
     expect(brief).toHaveTextContent('Duration: 1.8s')
     expect(lyrics).toHaveTextContent('Elapsed: 2.2s')
+    await user.click(within(lyrics!).getByText('Step diagnostics'))
+    expect(within(lyrics!).getByText('Recorded provider calls: 3')).toBeVisible()
+    expect(within(lyrics!).getByText('Last HTTP status: 200')).toBeVisible()
+    await user.click(within(brief!).getByText('Step diagnostics'))
+    expect(within(brief!).getByText('Step diagnostics unavailable.')).toBeVisible()
     expect(safety).not.toHaveAttribute('aria-current')
     stage = 'safety'
     await waitFor(() => expect(safety).toHaveAttribute('aria-current', 'step'))
@@ -354,6 +391,10 @@ describe('Jingle workspace', () => {
     expect(screen.getByText('Generating jingle failed.')).toBeVisible()
     expect(safety).toHaveTextContent('Last reported')
     expect(safety).toHaveTextContent('Duration: 1.5s')
+    await user.click(within(safety!).getByText('Step diagnostics'))
+    expect(within(safety!).getByText('Generation stopped: moderation_rejected.')).toBeVisible()
+    expect(safety).toHaveTextContent('Provider error code: content_filter')
+    expect(lyrics).toHaveTextContent('2 writing attempts; outcome: accepted.')
     expect(safety).not.toHaveAttribute('aria-current')
     expect(score).not.toHaveTextContent('Done')
     expect(score).toHaveTextContent('Not reached')
@@ -370,6 +411,7 @@ describe('Jingle workspace', () => {
           stage: 'mix',
           stage_durations_ms: { brief: 1800, lyrics: 2200, safety: 1000, score: 2500, backing: 5000, mix: 4800 },
           current_stage_elapsed_ms: null,
+          stage_diagnostics: { mix: { summary: '2 audio versions saved.' } },
         }
         : {
           stage: 'voice',
@@ -388,6 +430,8 @@ describe('Jingle workspace', () => {
     finish()
     expect(await screen.findByText('Jingle generated. Review and listen below.')).toBeVisible()
     expect(mix).toHaveTextContent('Duration: 4.8s')
+    await user.click(within(mix!).getByText('Step diagnostics'))
+    expect(within(mix!).getByText('2 audio versions saved.')).toBeVisible()
     expect(voice).toHaveTextContent('Timing unavailable')
   })
 

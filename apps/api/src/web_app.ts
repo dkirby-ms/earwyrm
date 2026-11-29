@@ -405,6 +405,13 @@ export function create_app(options: CreateAppOptions = {}): Express {
     id: string;
     issuer: string;
     subject: string;
+    stage_diagnostics: Partial<Record<JingleStage, {
+      summary?: string;
+      provider_calls?: number;
+      last_operation?: string;
+      last_http_status?: number | null;
+      error_code?: string | null;
+    }>>;
   };
   type TerminalJingleProgress = Omit<JingleProgress, 'stage_started_at'> & { expires_at: number };
   let jingle_progress: JingleProgress | null = null;
@@ -419,6 +426,7 @@ export function create_app(options: CreateAppOptions = {}): Express {
       database_url: store.database_url ?? undefined,
       backend,
       advisor: options.chat_advisor,
+      environ: source,
     });
   }
 
@@ -1167,7 +1175,7 @@ export function create_app(options: CreateAppOptions = {}): Express {
           },
         } : {}),
       });
-      const writer = new LyricWriter(await paid_lyric_backend('options', identity(response).subject));
+      const writer = new LyricWriter(await paid_lyric_backend('options', identity(response).subject), undefined, source);
       const alternatives = [];
       const seen = new Set<string>();
       for (let index = 0; index < 3; index++) {
@@ -1383,15 +1391,17 @@ export function create_app(options: CreateAppOptions = {}): Express {
         stage: active.stage,
         stage_durations_ms: active.stage_durations_ms,
         current_stage_elapsed_ms: current_jingle_stage_elapsed_ms(active, now),
+        stage_diagnostics: active.stage_diagnostics,
       });
     } else if (terminal_jingle_progress && matches_owner(terminal_jingle_progress)) {
       response.json({
         stage: terminal_jingle_progress.stage,
         stage_durations_ms: terminal_jingle_progress.stage_durations_ms,
         current_stage_elapsed_ms: null,
+        stage_diagnostics: terminal_jingle_progress.stage_diagnostics,
       });
     } else {
-      response.json({ stage: null, stage_durations_ms: {}, current_stage_elapsed_ms: null });
+      response.json({ stage: null, stage_durations_ms: {}, current_stage_elapsed_ms: null, stage_diagnostics: {} });
     }
   });
 
@@ -1405,6 +1415,10 @@ export function create_app(options: CreateAppOptions = {}): Express {
     active_jingle_diagnostics.add(diagnostic_id);
     let current_stage: JingleStage = 'brief';
     let failure_reasons: string[] | null = null;
+    let progress: JingleProgress | null = null;
+    const record_step = (stage: JingleStage, summary: string) => {
+      if (progress) progress.stage_diagnostics[stage] = { ...progress.stage_diagnostics[stage], summary };
+    };
     const persist = async (stage: JingleStage, status: 'running' | 'completed' | 'failed') => {
       try { await store.update_jingle_diagnostic(diagnostic_id, stage, status, status === 'failed' ? failure_reasons : null); }
       catch {
@@ -1418,6 +1432,16 @@ export function create_app(options: CreateAppOptions = {}): Express {
         console.error(JSON.stringify({ scope: 'earwyrm.jingle', diagnostic_id, event: 'diagnostic_update_failed' }));
         throw new DiagnosticPersistenceFailure();
       }
+      if (progress) {
+        const previous = progress.stage_diagnostics[entry.stage];
+        progress.stage_diagnostics[entry.stage] = {
+          ...previous,
+          provider_calls: (previous?.provider_calls ?? 0) + 1,
+          last_operation: entry.operation,
+          last_http_status: entry.http_status,
+          error_code: entry.error_code,
+        };
+      }
     });
     try {
     const { description, progress_id, pronunciation_hints } = parse(z.strictObject({
@@ -1429,8 +1453,8 @@ export function create_app(options: CreateAppOptions = {}): Express {
     jingle_active = true;
     terminal_jingle_progress = null;
     const started_at = performance.now();
-    const progress: JingleProgress | null = progress_id === undefined ? null : {
-      id: progress_id, ...identity(response), stage: 'brief', stage_started_at: started_at, stage_durations_ms: {},
+    progress = progress_id === undefined ? null : {
+      id: progress_id, ...identity(response), stage: 'brief', stage_started_at: started_at, stage_durations_ms: {}, stage_diagnostics: {},
     };
     jingle_progress = progress;
     const set_stage = async (stage: JingleStage) => {
@@ -1442,6 +1466,7 @@ export function create_app(options: CreateAppOptions = {}): Express {
     try {
       const estimate = await jingle_quote(response);
       const backend = await paid_lyric_backend('jingle_write', identity(response).subject);
+      record_step('brief', 'AI, Speech and user budget checks passed.');
       await set_stage('lyrics');
       const direction = parse(JingleDirection, await (options.jingle_direction
         ? options.jingle_direction(description)
@@ -1477,7 +1502,8 @@ export function create_app(options: CreateAppOptions = {}): Express {
       }
       const lyric_request = LyricRequest.parse({ ...custom, product_path: 'spoken', pronunciations, creative_direction: description });
       await set_stage('lyrics');
-      const lyrics = await new LyricWriter(backend, 'browser_jingle').write(lyric_request, () => set_stage('safety'));
+      const lyrics = await new LyricWriter(backend, 'browser_jingle', source).write(lyric_request, () => set_stage('safety'));
+      record_step('lyrics', `${lyrics.attempts} writing attempts; outcome: ${lyrics.status}.`);
       const owner = identity(response).subject;
       if (lyrics.status !== 'accepted') {
         failure_reasons = [...new Set(lyrics.reasons.map(safe_jingle_reason))].slice(0, 8);
@@ -1497,23 +1523,40 @@ export function create_app(options: CreateAppOptions = {}): Express {
         throw new HttpError(422, `The lyrics were stopped by a generation check: ${explain_lyric_failure(lyrics.reasons)}. No jingle was generated. Revise the description or wording and try again.`);
       }
       const saved = await store.save_lyric_option(owner, lyric_request, lyrics);
+      const speech_characters = normalize_spoken_text(lyrics.output!.lyrics).length;
+      record_step('safety', 'Moderation and protected-material checks passed.');
       const brief_id = custom.brief.brief_id;
       const selection = { brief_ids: [brief_id], custom_briefs: [custom] };
       await set_stage('score');
-      const score = await compose_score({ ...selection, option_id: saved.option_id, confirm_paid_generation: true }, response, true, () => set_stage('backing'));
+      const score = await compose_score({ ...selection, option_id: saved.option_id, confirm_paid_generation: true }, response, true, async () => {
+        record_step('score', 'Score received and committed; fitting notes to accepted lyrics.');
+        await set_stage('backing');
+      });
       if (score.status !== 200) {
         failure_reasons = [safe_jingle_reason(score.body.code)];
         await set_stage(score.body.code === 'provider_outcome_unknown' ? 'score' : 'backing');
         throw new HttpError(score.status, score.body.detail);
       }
+      record_step('backing', `Instrumental track ready; composition ${score.body.job_id}.`);
       const result = await render_selection({
         ...selection, mode: 'azure',
         lyric_selections: [{ brief_id, option_id: saved.option_id }],
         composition_selections: [{ brief_id, job_id: score.body.job_id }],
-      }, response, estimate, set_stage);
+      }, response, estimate, async stage => {
+        if (stage === 'voice') record_step('voice', `Speech input: ${speech_characters} characters.`);
+        else record_step('voice', `Speech synthesis completed; ${speech_characters} input characters.`);
+        await set_stage(stage);
+      });
+      record_step('mix', `${result.outputs.length} audio versions saved.`);
       await persist(current_stage, 'completed');
       response.json(result);
     } catch (error) {
+      const reasons = error instanceof CloudFailure ? [safe_jingle_reason(error.code)] : failure_reasons;
+      const previous_summary = progress?.stage_diagnostics[current_stage]?.summary;
+      const failure_summary = reasons?.length
+        ? `Generation stopped: ${reasons.join(', ')}.`
+        : 'Generation stopped at this step; see the request error and diagnostic ID.';
+      record_step(current_stage, previous_summary ? `${previous_summary} ${failure_summary}` : failure_summary);
       if (error instanceof CloudFailure) {
         failure_reasons = [safe_jingle_reason(error.code)];
         jingle_diagnostic({ event: 'request_failed', reason: error.code });
@@ -1534,6 +1577,7 @@ export function create_app(options: CreateAppOptions = {}): Express {
           subject: progress.subject,
           stage: progress.stage,
           stage_durations_ms: { ...progress.stage_durations_ms },
+          stage_diagnostics: { ...progress.stage_diagnostics },
           expires_at: now + 60_000,
         };
       }
