@@ -49,6 +49,20 @@ path, and English lyric constraints for a 30-second spot. See the
 It returns screened lyrics or an explicit held, rejected, or unavailable
 outcome. It does not compose or render audio.
 
+Grounding checks apply to factual advertiser claims, including implied benefits
+and promises, not ordinary invitations, subjective mood or non-factual musical
+imagery. Unsupported-claim retries request simpler, fact-based wording.
+For browser jingles, if the third candidate fails grounding, the fourth attempt
+uses a conservative invitation-only opening when it fits the brand, exact closing
+line and dictionary-based meter. This recovery candidate still requires independent
+grounding, language, risk and both Content Safety checks. It does not add paid calls
+or bypass refusals, human-review holds or unavailable services. If no conservative
+opening fits, the final model attempt remains available.
+Remaining browser lyric exhaustion is reported as a temporary service failure
+with retry guidance, not a request to correct the description. Detailed failed
+rules remain in request diagnostics; fixed-input errors still explain what needs
+attention.
+
 Set `LYRIC_FOUNDRY_ENDPOINT`, `LYRIC_MODEL_DEPLOYMENT`, and
 `LYRIC_CONTENT_SAFETY_ENDPOINT` for paid generation. Both endpoints must be
 HTTPS resource roots. Use a model deployment supporting strict structured

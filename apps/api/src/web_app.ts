@@ -1484,7 +1484,7 @@ export function create_app(options: CreateAppOptions = {}): Express {
         if (lyrics.reasons.includes('cta_meter')) throw new HttpError(422, 'The exact closing line cannot fit: spoken closing lines must contain one to twenty syllables. Shorten it explicitly or leave the call to action open. Your wording was not changed.');
         if (lyrics.reasons.includes('cta_brand_count')) throw new HttpError(422, 'The closing line repeats the business name more than twice. Supply different exact wording or leave the call to action open.');
         if (lyrics.status === 'retry_exhausted') {
-          throw new HttpError(422, `The lyric writer tried ${lyrics.attempts} drafts but could not pass these checks: ${explain_lyric_failure(lyrics.reasons)}. No jingle was generated. Revise the description or closing line to address them, then try again.`);
+          throw new HttpError(503, "We couldn't finish writing your lyrics this time. Please try again. You don't need to change your description.");
         }
         if (lyrics.status === 'unavailable') {
           throw new HttpError(503, `The lyric service could not complete generation: ${explain_lyric_failure(lyrics.reasons)}. No jingle was generated.`);

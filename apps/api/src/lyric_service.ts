@@ -1,7 +1,7 @@
 import { SpanKind, trace } from "@opentelemetry/api";
 import { z } from "zod";
 import { Assessment, CloudFailure, ModelRefusal, Preflight, Screening, type LyricBackend } from "./lyric_cloud.js";
-import { BrowserLyricCandidate, GuidedLyricCandidate, LyricDraft, LyricRequest, LyricResult, LyricRuleError, validate_draft, validate_fixed_lyrics } from "./lyrics.js";
+import { BrowserLyricCandidate, GuidedLyricCandidate, LyricDraft, LyricRequest, LyricResult, LyricRuleError, validate_draft, validate_fixed_lyrics, words } from "./lyrics.js";
 import { jingle_diagnostic } from "./jingle_diagnostics.js";
 
 export const IMITATION = /\b(in (?:the )?style of|(?:imitate|sound(?:s)? like|sing like|write like) (?:a |the )?(?:named )?(?:artist|band|song|singer))\b/i;
@@ -30,7 +30,31 @@ function brief_text(request: LyricRequest): string {
   return [brief.name, brief.offer, brief.location, brief.tone, ...brief.approved_claims, request.cta].join("\n");
 }
 
-/** Fail-closed writer owning one initial generation attempt and exactly three retries. */
+/** Build an invitation-only browser candidate; infeasible fixed wording leaves generation to the model. */
+function conservative_draft(request: LyricRequest): LyricDraft | undefined {
+  const brand = words(request.brief.name), closing = words(request.cta);
+  const count = closing.filter((_, i) => brand.every((word, j) => closing[i + j] === word)).length;
+  const names = Array.from({ length: 2 - count }, () => request.brief.name).join(", ");
+  for (const invitation of [
+    "Come learn more",
+    "Come and learn more",
+    "Take a moment to learn more",
+    "Take a little time to come and learn more",
+  ]) {
+    const hook = `${invitation}${names ? ` about ${names}` : ""} today`;
+    try {
+      return validate_draft(request, {
+        hook, lyrics: `${hook}\n${request.cta}`, cta: request.cta,
+        syllables_per_line: [0, 0], rhyme_scheme: "--", brand_count: 2,
+      }, "derive");
+    } catch (error) {
+      if (!(error instanceof LyricRuleError)) throw error;
+    }
+  }
+  return undefined;
+}
+
+/** Fail-closed writer owning at most four candidates, including grounded browser recovery. */
 export class LyricWriter {
   constructor(readonly backend: LyricBackend, private readonly mode?: "browser_jingle") {}
 
@@ -72,15 +96,21 @@ export class LyricWriter {
         try {
           const previous_pronunciation_line = pronunciation_line;
           pronunciation_line = undefined;
-          const raw = this.mode
-            ? await this.backend.generate(request, feedback, previous_pronunciation_line, this.mode)
-            : await this.backend.generate(request, feedback, previous_pronunciation_line);
-          let data: unknown;
-          try { data = JSON.parse(raw); }
-          catch (error) { if (!(error instanceof SyntaxError)) throw error; retry("malformed_lyric_output"); continue; }
-          const parsed = parse_candidate(request, data, this.mode);
-          if (!parsed) { retry("malformed_lyric_output"); continue; }
-          draft = validate_draft(request, parsed, this.mode ? "derive" : "verify");
+          const recovery = this.mode && attempts === 4 && feedback.includes("unsupported_claims")
+            ? conservative_draft(request) : undefined;
+          if (recovery) {
+            draft = recovery;
+          } else {
+            const raw = this.mode
+              ? await this.backend.generate(request, feedback, previous_pronunciation_line, this.mode)
+              : await this.backend.generate(request, feedback, previous_pronunciation_line);
+            let data: unknown;
+            try { data = JSON.parse(raw); }
+            catch (error) { if (!(error instanceof SyntaxError)) throw error; retry("malformed_lyric_output"); continue; }
+            const parsed = parse_candidate(request, data, this.mode);
+            if (!parsed) { retry("malformed_lyric_output"); continue; }
+            draft = validate_draft(request, parsed, this.mode ? "derive" : "verify");
+          }
         } catch (error) {
           if (error instanceof LyricRuleError) {
             retry(error.message);

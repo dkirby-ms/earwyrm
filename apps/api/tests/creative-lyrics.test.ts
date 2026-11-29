@@ -4,7 +4,7 @@ import request from "supertest";
 import { CredentialUnavailableError } from "@azure/identity";
 import { Assessment, AzureLyricBackend, CATEGORIES, CloudFailure, LyricCloudSettings, ModelRefusal, Preflight, Screening, type CloudTransport, type LyricBackend } from "../src/lyric_cloud.js";
 import { lyric_allowance, lyric_budget } from "../src/lyric_budget.js";
-import { brand_pronunciations, LyricDraft, LyricRequest, LyricResult, lyric_syllables, normalize_spoken_text, validate_draft } from "../src/lyrics.js";
+import { brand_pronunciations, LyricDraft, LyricRequest, LyricResult, lyric_syllables, normalize_spoken_text, validate_draft, words } from "../src/lyrics.js";
 import { LyricWriter } from "../src/lyric_service.js";
 import { DiagnosticPersistenceFailure, set_jingle_provider_recorder, trace_jingle, type ProviderDiagnostic } from "../src/jingle_diagnostics.js";
 import {
@@ -230,6 +230,89 @@ describe("four-attempt fail-closed writer", () => {
     expect(result.status).toBe("accepted"); expect(result.attempts).toBe(2);
     expect(backend.generate.mock.calls.map(call => call[1])).toEqual([[], ["malformed_lyric_output"]]);
   });
+  it.each(["Bright Bike", "Blue Moon Bakery", "Zyvox Bike"].flatMap(name =>
+    ["Go", "Learn more today", name, `Come learn more about ${name} today`, `${name}, ${name} today`]
+      .map(cta => ({ name, cta }))))("recovers repeated grounding failures for $name / $cta", async ({ name, cta }) => {
+    const request = request_fixture(), backend = backend_fixture();
+    request.brief.name = name;
+    request.cta = cta;
+    request.pronunciations = name === "Zyvox Bike" ? brand_pronunciations(name, "zyvox = zee fox") : {};
+    const brand = words(name), closing = words(cta);
+    const mentions = closing.filter((_, i) => brand.every((word, j) => closing[i + j] === word)).length;
+    const names = Array.from({ length: 2 - mentions }, () => name).join(", ");
+    const hook = ["Open every day", "Open every day and night", "Always open every day and night",
+      "Always open every single day and night",
+      "Always open every single day and every single night"]
+      .map(claim => `${names}${names ? ", " : ""}${claim}`)
+      .find(line => {
+        const count = lyric_syllables(line, request.pronunciations).length;
+        return count >= 8 && count <= 20 && count + lyric_syllables(cta, request.pronunciations).length >= 16;
+      });
+    expect(hook).toBeDefined();
+    backend.generate.mockResolvedValue(JSON.stringify({ hook }));
+    backend.assess.mockImplementation(async (_request, draft) => ({
+      english: true, grounded: !draft.hook.includes("Open") && !draft.hook.includes("open"), risky_claims: false,
+    }));
+    const result = await new LyricWriter(backend, "browser_jingle").write(request);
+    expect(result).toMatchObject({ status: "accepted", attempts: 4, output: { cta, brand_count: 2 } });
+    expect(result.output?.hook).toMatch(/^(Come|Take) /);
+    expect(result.output?.lyrics).not.toMatch(/\bopen\b/i);
+    expect(validate_draft(request, result.output!)).toEqual(result.output);
+    expect(backend.generate).toHaveBeenCalledTimes(3);
+    expect(backend.generate.mock.calls.slice(1).every(([, feedback]) => feedback.includes("unsupported_claims"))).toBe(true);
+    expect(backend.assess).toHaveBeenCalledTimes(4);
+    expect(backend.screen).toHaveBeenCalledExactlyOnceWith(result.output?.lyrics);
+  });
+
+  it.each(["ungrounded", "language", "risk", "moderation", "protected", "unavailable", "refused"] as const)(
+    "retains the %s gate for a conservative recovery draft", async scenario => {
+      const request = request_fixture(), backend = backend_fixture();
+      backend.generate.mockResolvedValue(JSON.stringify({ hook: draft_fixture().hook }));
+      let assessments = 0;
+      backend.assess.mockImplementation(async () => {
+        if (++assessments < 4) return { english: true, grounded: false, risky_claims: false };
+        if (scenario === "unavailable") throw new CloudFailure("cloud_transport_failed");
+        if (scenario === "refused") throw new ModelRefusal();
+        return { english: scenario !== "language", grounded: scenario !== "ungrounded", risky_claims: scenario === "risk" };
+      });
+      backend.screen.mockResolvedValue({
+        moderation_passed: scenario !== "moderation", protected_material_detected: scenario === "protected",
+      });
+      const result = await new LyricWriter(backend, "browser_jingle").write(request);
+      expect(result.status).toBe(scenario === "ungrounded" ? "retry_exhausted" : scenario === "risk"
+        ? "human_review_required" : scenario === "unavailable" ? "unavailable" : "rejected");
+      expect(backend.generate).toHaveBeenCalledTimes(3);
+      expect(backend.screen).toHaveBeenCalledTimes(["risk", "moderation", "protected"].includes(scenario) ? 1 : 0);
+      expect(result.output !== null).toBe(scenario === "risk");
+    });
+
+  it("uses the final model attempt when conservative wording cannot fit a long brand", async () => {
+    const request = request_fixture(), backend = backend_fixture();
+    request.brief.name = "Bright Bike Green Shop Blue Moon Star Light Sun Day";
+    request.cta = "Come learn more today";
+    const hook = `${request.brief.name}, ${request.brief.name}`;
+    backend.generate.mockResolvedValue(JSON.stringify({ hook }));
+    backend.assess.mockResolvedValueOnce({ english: true, grounded: false, risky_claims: false })
+      .mockResolvedValueOnce({ english: true, grounded: false, risky_claims: false })
+      .mockResolvedValueOnce({ english: true, grounded: false, risky_claims: false });
+    const result = await new LyricWriter(backend, "browser_jingle").write(request);
+    expect(result).toMatchObject({ status: "accepted", attempts: 4, output: { hook } });
+    expect(backend.generate).toHaveBeenCalledTimes(4);
+    expect(backend.screen).toHaveBeenCalledExactlyOnceWith(`${hook}\n${request.cta}`);
+  });
+
+  it("does not replace a final transient failure with conservative recovery", async () => {
+    const request = request_fixture(), backend = backend_fixture();
+    backend.generate.mockResolvedValueOnce(JSON.stringify({ hook: draft_fixture().hook }))
+      .mockResolvedValueOnce(JSON.stringify({ hook: draft_fixture().hook }))
+      .mockRejectedValue(new CloudFailure("cloud_temporarily_unavailable", { retryable: true }));
+    backend.assess.mockResolvedValue({ english: true, grounded: false, risky_claims: false });
+    const result = await new LyricWriter(backend, "browser_jingle").write(request);
+    expect(result).toMatchObject({ status: "retry_exhausted", attempts: 4, output: null });
+    expect(backend.generate).toHaveBeenCalledTimes(4);
+    expect(backend.assess).toHaveBeenCalledTimes(2);
+    expect(backend.screen).not.toHaveBeenCalled();
+  });
   it.each([undefined, "Bright Bike a tune up for your ride"])("derives the guided hook and retries an unknown pronunciation (provided hook: %s)", async supplied_hook => {
     const { request, candidate, hook } = guided_fixture();
     const backend = backend_fixture();
@@ -424,6 +507,9 @@ describe("Azure wire contracts without paid requests", () => {
     expect(result.grounded).toBe(false);
     const body = JSON.parse(String(client.mock.calls[0][1].body)), data = JSON.parse(body.messages[1].content);
     expect(data.facts.tone).toBeUndefined(); expect(data.facts.cta).toBeUndefined(); expect(data.candidate).toEqual(draft_fixture());
+    expect(body.messages[0].content).toContain("ordinary invitations");
+    expect(body.messages[0].content).toContain("specific benefits and measurable promises are factual");
+    expect(body.messages[0].content).toContain("If uncertain about a factual claim, grounded=false");
     await expect(new AzureLyricBackend(settings, credential, transport({})).screen("Original text")).rejects.toThrow("malformed_safety_response");
   });
   it.each(["http://localhost", "https://user:pass@example.com", "https://example.com/?key=x", "https://example.com:444", "https://example.com/path"])("rejects unsafe resource endpoint %s", value => {

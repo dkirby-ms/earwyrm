@@ -18,7 +18,7 @@ import { acquire_writer_lock, prepare_databases } from '../src/cloud_web.js';
 import { SAMPLE_RATE, write_wav } from '../src/dsp.js';
 import { load_inputs, render_brief } from '../src/render.js';
 import { AzureLyricBackend, CloudFailure, type LyricBackend } from '../src/lyric_cloud.js';
-import { LyricRequest, LyricResult, WORD } from '../src/lyrics.js';
+import { lyric_syllables, LyricRequest, LyricResult, WORD } from '../src/lyrics.js';
 import { CompositionUnavailable, MelodyService } from '../src/melody_service.js';
 import { ArrangementScore, compile_score, score_lyric_timing } from '../src/score_dsl.js';
 import { score_prompt } from '../src/score_cloud.js';
@@ -1249,21 +1249,24 @@ describe('one-page AI jingles', () => {
     }), expect.anything());
   });
 
-  it.each(['exact', 'suggested'] as const)('quotes, renders, and records charges using the %s closing line', async closing => {
+  it.each(['exact', 'suggested', 'recovered'] as const)('quotes, renders, and records charges using the %s closing line', async closing => {
     const root = root_dir();
     const [brief, script] = load_inputs()[0]!;
     const cta = script.split(/(?<=[.!?])\s+/).at(-1)!;
-    const hook = `${brief.name}, a tune up for your ride`;
+    const generated_hook = `${brief.name}, a tune up for your ride`;
+    const hook = closing === 'recovered' ? `Come learn more about ${brief.name} today` : generated_hook;
     const lyrics = `${hook}\n${cta}`;
     const direction = vi.fn(async () => ({
       name: brief.name, offer: 'tune ups', tone: 'upbeat',
-      cta: closing === 'exact' ? cta : null,
+      cta: closing !== 'suggested' ? cta : null,
       suggested_cta: closing === 'suggested' ? cta : null,
     }));
     const backend: LyricBackend = {
       preflight: vi.fn(async () => ({ english: true, risky_claims: false, artist_imitation: false })),
-      generate: vi.fn(async () => JSON.stringify({ hook })),
-      assess: vi.fn(async () => ({ english: true, grounded: true, risky_claims: false })),
+      generate: vi.fn(async () => JSON.stringify({ hook: generated_hook })),
+      assess: vi.fn(async (_request, draft) => ({
+        english: true, grounded: closing !== 'recovered' || draft.hook !== generated_hook, risky_claims: false,
+      })),
       screen: vi.fn(async () => ({ moderation_passed: true, protected_material_detected: false })),
     };
     const compose = vi.fn(async () => test_score);
@@ -1281,7 +1284,7 @@ describe('one-page AI jingles', () => {
       render: renderer, speech_factory: () => ({ synthesize }),
     });
     const user = await token('user-b');
-    const description = `An upbeat ad for ${brief.name}, with tune ups.${closing === 'exact' ? ` End with "${cta}"` : ''}`;
+    const description = `An upbeat ad for ${brief.name}, with tune ups.${closing !== 'suggested' ? ` End with "${cta}"` : ''}`;
     const quote = await request(app).get('/api/jingles').auth(user, { type: 'bearer' });
     expect(quote.status).toBe(200);
     expect(quote.body).toEqual({ estimate: { model_and_safety_max_usd: '0.122', speech_max_usd: '0.4', total_max_usd: '0.522' }, unavailable_reason: null, runs: [] });
@@ -1305,9 +1308,10 @@ describe('one-page AI jingles', () => {
     });
     expect((await request(app).get(`/api/admin/jingle-diagnostics/${run.headers['x-earwyrm-diagnostic-id']}`)
       .auth(access_token, { type: 'bearer' })).body).toMatchObject({ status: 'completed', stage: 'mix' });
-    expect(backend.generate).toHaveBeenCalledTimes(1);
-    expect(backend.assess).toHaveBeenCalledExactlyOnceWith(
-      expect.anything(), expect.objectContaining({ lyrics, syllables_per_line: [12, 16] }),
+    expect(backend.generate).toHaveBeenCalledTimes(closing === 'recovered' ? 3 : 1);
+    expect(backend.assess).toHaveBeenCalledTimes(closing === 'recovered' ? 4 : 1);
+    expect(backend.assess).toHaveBeenLastCalledWith(
+      expect.anything(), expect.objectContaining({ lyrics, syllables_per_line: [lyric_syllables(hook, {}).length, 16] }),
     );
     expect(backend.screen).toHaveBeenCalledExactlyOnceWith(lyrics);
     expect(compose).toHaveBeenCalledTimes(1);
@@ -1387,14 +1391,15 @@ describe('one-page AI jingles', () => {
     const result = await request(app).post('/api/jingles').auth(access_token, { type: 'bearer' }).send(body);
     const id = result.headers['x-earwyrm-diagnostic-id'];
     expect(id).toMatch(/^[a-f0-9-]{36}$/);
-    expect(result.status, JSON.stringify(result.body)).toBe(['unknown', 'score_unknown'].includes(scenario) ? 503 : 422);
+    expect(result.status, JSON.stringify(result.body)).toBe(['exhausted', 'unknown', 'score_unknown'].includes(scenario) ? 503 : 422);
     expect((await request(app).get(`/api/admin/jingle-diagnostics/${id}`).auth(access_token, { type: 'bearer' })).body)
       .toMatchObject({ status: 'failed', stage: scenario === 'score_unknown' ? 'score' : scenario === 'screened' ? 'safety' : 'lyrics' });
     if (scenario === 'exhausted') {
-      expect(result.body.detail).toContain('tried 4 drafts');
-      expect(result.body.detail).toContain('the AI service is temporarily unavailable');
-      expect(result.body.detail).toContain('the AI service returned a response in an unusable format');
-      expect(result.body.detail).toContain('the call to action must stay on the closing line');
+      expect(result.body.detail).toContain("couldn't finish writing your lyrics");
+      expect(result.body.detail).toContain("You don't need to change your description");
+      expect(result.body.detail).not.toContain('tried 4 drafts');
+      expect(result.body.detail).not.toContain('Revise');
+      expect(result.body.detail).not.toContain('checks:');
     } else if (scenario === 'refused') {
       expect(result.body.detail).toContain('the AI service declined the request');
     } else if (scenario === 'screened') {
