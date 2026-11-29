@@ -22,7 +22,7 @@ const draft_fixture = (): LyricDraft => LyricDraft.parse({
 });
 const accepted_lyrics = () => LyricResult.parse({ status: "accepted", attempts: 1, output: draft_fixture(), reasons: [] });
 const score_fixture = () => ({
-  schema_version: 1, style: "retro-synth", tempo_bpm: 120, time_signature: "4/4", key_root: 0, mode: "major", bars: 8,
+  schema_version: 2, style: "retro-synth", tempo_bpm: 120, time_signature: "4/4", key_root: 0, mode: "major", bars: 8,
   progression: [0, 4, 5, 3], hook_motif: [0, 2, 4],
   tracks: [
     { instrument: "pad", events: [{ step: 0, degree: 0, duration_steps: 8 }] },
@@ -543,7 +543,7 @@ describe("structured score provider without paid requests", () => {
       parameter: "response_format", request_id: "35675016-33ae-4c9d-b39c-23aa0d631c18",
     }]);
     expect(entries[0]?.model_exchange?.response).toEqual({ status: "captured", text: expect.stringContaining("private-marker") });
-    expect(entries[0]?.model_exchange?.request).toEqual({ status: "captured", text: expect.stringContaining("Compose a concise") });
+    expect(entries[0]?.model_exchange?.request).toEqual({ status: "captured", text: expect.stringContaining("Compose a short") });
     expect(JSON.stringify(entries)).not.toContain("TEST-ONLY");
   });
 
@@ -621,6 +621,7 @@ describe("structured score provider without paid requests", () => {
     expect(body.max_completion_tokens).toBe(2400);
     expect(body.response_format.json_schema.strict).toBe(true);
     expect(body.response_format.json_schema.schema.additionalProperties).toBe(false);
+    expect(body.response_format.json_schema.schema.properties.schema_version.const).toBe(2);
     const schema = body.response_format.json_schema.schema;
     expect(schema.properties.tracks.items.anyOf).toHaveLength(2);
     expect(JSON.stringify(schema)).not.toContain('"oneOf"');
@@ -675,6 +676,7 @@ describe("structured score provider without paid requests", () => {
     [completion(JSON.stringify(score_fixture()), { finish_reason: "length" }), "incomplete_model_output"],
     [completion("{"), "malformed_score_output"],
     [completion("{}"), "invalid_score_output"],
+    [completion(JSON.stringify({ ...score_fixture(), schema_version: 1 })), "invalid_score_output"],
     [completion(JSON.stringify({ ...score_fixture(), progression: [1, 6, 3, 7] })), "invalid_score_output"],
     [completion(JSON.stringify({ ...score_fixture(), hook_motif: [1, 3, 5, 6, 5, 3, 1, 7] })), "invalid_score_output"],
     [completion(JSON.stringify({ ...score_fixture(), tracks: [

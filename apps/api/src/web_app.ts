@@ -1104,7 +1104,7 @@ export function create_app(options: CreateAppOptions = {}): Express {
     } catch (error) {
       if (error instanceof JobConflict) throw new HttpError(409, error.message);
       if (error instanceof SimilarityError) throw new HttpError(409, 'The generated score did not pass melody similarity screening.');
-      if (error instanceof RangeError) throw new HttpError(409, 'The generated score cannot fit the accepted lyric timing.');
+      if (error instanceof RangeError) throw new HttpError(409, 'The generated score cannot fit the accepted lyrics or short-jingle musical constraints.');
       if (error instanceof CompositionUnavailable) {
         console.error('ERROR: Paid score artifacts could not be committed');
         return { status: 503, body: {

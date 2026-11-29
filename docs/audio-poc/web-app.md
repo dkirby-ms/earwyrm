@@ -98,6 +98,12 @@ application permissions. Operators can also use
    paid request without a separate confirmation. The server screens the lyrics,
    uses Foundry to compose the score, and mixes Azure Speech with that score.
    It does not substitute seeded music if a stage fails.
+   New scores use a short-jingle grammar: a shared lead/vocal hook, actual
+   voiced chords, chord-compatible notes, stress-aware phrases with rests,
+   and a resolving ending. This is not a full-song composer or natural
+   singing model. Stored version-one scores and existing audio are unchanged;
+   generate a new jingle to hear version two. Listen before judging usability;
+   valid notes and similarity screening alone do not establish musical quality.
 3. Follow the generation timeline. It highlights the current step as the
    server reports it; short steps may pass between updates. Reached steps show
    server-measured elapsed time, including earlier visits to the active step.

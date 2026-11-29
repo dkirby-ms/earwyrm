@@ -115,6 +115,12 @@ export function lyric_syllables(text: string, overrides: Record<string, string[]
   });
 }
 
+/** Return ordered ARPABET stress levels (0, 1, 2), using the same verified pronunciations as syllable labels. */
+export function lyric_stresses(text: string, overrides: Record<string, string[]>): number[] {
+  return words(text).flatMap(word => pronunciation(word, overrides)
+    .filter(phone => /[012]$/.test(phone)).map(phone => Number(phone.at(-1))));
+}
+
 /** Reject fixed brand/CTA defects before generation; no text is changed and no pronunciation is guessed. */
 export function validate_fixed_lyrics(request: LyricRequest): void {
   if ([request.brief.name, request.cta].some(text => text !== text.trim() ||

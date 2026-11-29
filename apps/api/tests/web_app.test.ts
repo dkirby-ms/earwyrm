@@ -1664,7 +1664,7 @@ describe('guarded paid score composition', () => {
     } finally { uncertain_db.close(); }
   });
 
-    it.each([{ tempo_bpm: 137, bars: 9 }, { tempo_bpm: 140, bars: 12 }])('uses a fractional-tempo paid preview for exact backing and MIDI continuity through both vocal variants: %j', async parameters => {
+    it.each([{ tempo_bpm: 137, bars: 9 }, { tempo_bpm: 140, bars: 12 }, { tempo_bpm: 137, bars: 9, schema_version: 2 }])('uses a fractional-tempo paid preview for exact backing and MIDI continuity through both vocal variants: %j', async parameters => {
       const root = root_dir();
       const score = ArrangementScore.parse({ ...test_score, ...parameters });
       const score_composer = { compose: vi.fn(async () => score) };
@@ -1674,7 +1674,12 @@ describe('guarded paid score composition', () => {
         }));
         return { result_id: 'TEST', audio: new Float64Array(words.length * SAMPLE_RATE / 8).fill(0.1), words };
       });
-      const renderer = vi.fn(render_brief);
+      const manifests: unknown[] = [];
+      const renderer = vi.fn(async (...args: Parameters<typeof render_brief>) => {
+        const result = await render_brief(...args);
+        manifests.push(JSON.parse(readFileSync(join(args[0], 'composition.json'), 'utf8')));
+        return result;
+      });
       const { app, store, access_token } = await fixture({
         data_dir: root,
         environ: { ...speech_environment(root, { SPEECH_TOTAL_BUDGET_USD: '2' }), ...lyric_limits, LYRIC_ENABLED: 'true' },
@@ -1697,14 +1702,19 @@ describe('guarded paid score composition', () => {
       expect(synthesize).toHaveBeenCalledExactlyOnceWith(option.result.output!.lyrics);
       const committed = renderer.mock.calls[0]![6]!.composition!;
       expect(committed.result.tempo_bpm).toBe(parameters.tempo_bpm);
+      expect(committed.result.score_schema_version).toBe(score.schema_version);
+      expect(manifests[0]).toMatchObject({ score_schema_version: score.schema_version, generator_version: `earwyrm-score-v${score.schema_version}` });
       const melody = new MelodyService(join(root, 'melody'));
+      expect(JSON.parse((await melody.read_artifact(composed.body.job_id, 'provenance.json')).toString()))
+        .toMatchObject({ score_schema_version: score.schema_version, generator_version: `earwyrm-score-v${score.schema_version}` });
       expect(committed.midi).toEqual(await melody.read_artifact(composed.body.job_id, 'score.mid'));
       expect(committed.backing).toEqual(await melody.read_artifact(composed.body.job_id, 'backing.wav'));
       const outputs = await store.list_outputs('user-a');
       const vocals = outputs.filter(row => row.variant === 'spoken' || row.variant === 'vocoded');
       expect(vocals.map(row => row.variant).sort()).toEqual(['spoken', 'vocoded']);
       for (const row of vocals) {
-        const wav = readFileSync(await store.audio_path(row));
+        const audio_path = await store.audio_path(row);
+        const wav = readFileSync(audio_path);
         expect(wav.readUInt32LE(40)).toBe(Math.round(score.bars * 240 / score.tempo_bpm * SAMPLE_RATE) * 2);
         expect(row.manifest.numeric_gates).toBe('Pass');
         expect(row.manifest.composition_source).toMatchObject({

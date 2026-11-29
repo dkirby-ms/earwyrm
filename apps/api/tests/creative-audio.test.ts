@@ -267,6 +267,82 @@ describe("creative score contracts", () => {
 });
 
 describe("arrangement score DSL", () => {
+  it.each([
+    { tempo_bpm: 100, key_root: 0, mode: "major" },
+    { tempo_bpm: 120, key_root: 2, mode: "major" },
+    { tempo_bpm: 140, key_root: 11, mode: "minor" },
+  ])("composes a shared consonant hook, voiced chords and tonic ending for v2: %j", parameters => {
+    const score = ArrangementScore.parse({ ...score_data(), ...parameters, schema_version: 2 });
+    const lines = ["Cedar Loop Bike Repair, tune ups for your ride", "Call Cedar Loop Bike Repair today"];
+    const timing = score_lyric_timing(score, lines, {});
+    const compiled = compile_score(score, timing);
+    const lead = compiled.backing.filter(note => note.instrument === "lead");
+    expect(compiled).toEqual(compile_score(score, timing));
+    expect(new Set(compiled.vocal.map(note => note.pitch)).size).toBeGreaterThan(1);
+    expect(new Set(timing.map(row => row.duration_seconds.toFixed(6))).size).toBeGreaterThan(1);
+    expect(compiled.vocal.every(note => note.pitch >= 48 && note.pitch <= 67)).toBe(true);
+    expect(lead.slice(0, score.hook_motif.length).map(note => note.pitch))
+      .toEqual(lead.slice(score.hook_motif.length, 2 * score.hook_motif.length).map(note => note.pitch));
+    const openings = compiled.timing.filter(row => row.syllable_index < 3);
+    expect(openings.filter(row => row.line_index === 0).map(row => row.midi_note))
+      .toEqual(openings.filter(row => row.line_index === 1).map(row => row.midi_note));
+    for (const [index, note] of lead.entries()) {
+      if (index > 0) expect(note.start).toBeGreaterThanOrEqual(lead[index - 1]!.start + lead[index - 1]!.duration - 1e-9);
+    }
+    for (const note of [...compiled.backing, ...compiled.vocal].filter(note => ["pad", "bass", "lead", "vocal"].includes(note.instrument))) {
+      const chord = compiled.chords.find(row => note.start >= row.start_seconds - 1e-9 && note.start < row.start_seconds + row.duration_seconds - 1e-9)!;
+      expect(chord.pitches.map(pitch => pitch % 12)).toContain(note.pitch % 12);
+      expect(note.start + note.duration).toBeLessThanOrEqual(chord.start_seconds + chord.duration_seconds + 1e-9);
+    }
+    for (const chord of compiled.chords) {
+      expect(compiled.backing.filter(note => note.instrument === "pad" && Math.abs(note.start - chord.start_seconds) < 1e-9).map(note => note.pitch))
+        .toEqual(chord.pitches);
+    }
+    expect(lead.at(-1)!.pitch % 12).toBe(score.key_root);
+    expect(compiled.chords.at(-2)!.root_midi % 12).toBe((score.key_root + 7) % 12);
+    expect(compiled.chords.at(-1)!.root_midi % 12).toBe(score.key_root);
+    expect(() => compile_score(score, timing, { previous: compiled.melodies.lead })).toThrow(SimilarityError);
+  });
+
+  it("uses pronunciation stress and phrase rests without dropping words, and rejects dense v2 lyrics", () => {
+    const score = ArrangementScore.parse({ ...score_data(), schema_version: 2 });
+    const lines = ["Cedar Loop brings bright sound to your day", "Call Cedar Loop today"];
+    const timing = score_lyric_timing(score, lines, {});
+    expect(timing.slice(0, 2).map(row => row.syllable)).toEqual(["Ce", "dar"]);
+    expect(timing[0]!.duration_seconds).toBeGreaterThan(timing[1]!.duration_seconds);
+    expect(timing.map(row => row.syllable).join("").replace(/[^a-z]/gi, "").toLowerCase())
+      .toBe(lines.join("").replace(/[^a-z]/gi, "").toLowerCase());
+    const first_end = timing.filter(row => row.line_index === 0).at(-1)!;
+    const second_start = timing.find(row => row.line_index === 1)!;
+    expect(second_start.start_seconds - first_end.start_seconds - first_end.duration_seconds).toBeGreaterThanOrEqual(0.25);
+    expect(() => score_lyric_timing(score, ["bike ".repeat(40)], {})).toThrow("rhythmic phrases");
+    expect(() => score_lyric_timing(score, ["unknownbrand ".repeat(8)], {})).toThrow();
+  });
+
+  it("rejects overlapping v2 patterns and constant audible hooks while keeping v1 compatible", () => {
+    const overlapping = { ...score_data(), tracks: score_data().tracks.map(track => track.instrument === "lead"
+      ? { ...track, events: [{ step: 0, degree: 0, duration_steps: 4 }, { step: 2, degree: 4, duration_steps: 2 }] } : track) };
+    expect(ArrangementScore.safeParse(overlapping).success).toBe(true);
+    expect(ArrangementScore.safeParse({ ...overlapping, schema_version: 2 }).success).toBe(false);
+    expect(ArrangementScore.safeParse({ ...score_data(), schema_version: 2, hook_motif: [0, 0, 0] }).success).toBe(false);
+    const constant = ArrangementScore.parse({ ...score_data(), schema_version: 2, hook_motif: [12, 13, 14] });
+    const timing = score_lyric_timing(constant, ["Cedar Loop brings bright sound to your day"], {});
+    expect(() => compile_score(constant, timing)).toThrow("distinct audible pitches");
+  });
+
+  it("keeps a sparse v2 lead screenable through the shared vocal guide and rejects off-grid timing", () => {
+    const score = ArrangementScore.parse({ ...score_data(), schema_version: 2, hook_motif: [0, 2, 4] });
+    const timing = score_lyric_timing(score, ["Cedar Loop brings bright sound to your day"], {});
+    const compiled = compile_score(score, timing);
+    expect(compiled.melodies.lead.length).toBeGreaterThanOrEqual(8);
+    for (const note of compiled.vocal) {
+      expect(compiled.backing.find(guide => guide.instrument === "lead" && guide.start === note.start))
+        .toMatchObject({ duration: note.duration, pitch: note.pitch + 12 });
+    }
+    expect(() => compile_score(score, timing.map(row => ({ ...row, start_seconds: row.start_seconds + 0.01 }))))
+      .toThrow("bar-aligned");
+  });
+
   it("expands versioned patterns deterministically and aligns vocal pitches to accepted lyric timing", () => {
     const request = CompositionRequest.parse(request_data());
     const timing = arrange(request, 42).timing;

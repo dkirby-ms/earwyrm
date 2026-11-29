@@ -23,6 +23,32 @@ different root. Keep its `.melody-history` to preserve comparison against prior
 output. Music uses a recorded seed and whole-bar forms, not a fixed spot
 length. The mono 24 kHz PCM16 mix is a review demo, not broadcast mastering.
 
+## Hear the short-jingle sample
+
+Render the original Cedar Loop Bike Repair sample without a model or Speech
+request:
+
+```bash
+npx tsx scripts/render_jingle_sample.ts
+```
+
+The command creates `renders/coherent-jingle-20261128/` and refuses to overwrite
+an existing directory. Use `--output renders/my-jingle-audition` for another
+render. `jingle.wav` is the complete 16-second instrumental guide; `melody.wav`
+isolates its lead. The folder also contains lyrics, the compact arrangement,
+expanded score, syllable timing, MIDI and measured checks. It is not sung audio.
+
+New browser-generated scores use version two: one shared lead/vocal hook,
+voiced triads, chord-tone bass and melody, stress-aware rhythmic lyric phrases,
+rests and a dominant-to-tonic ending. Vocals stay inside the carrier's MIDI
+48-67 range so octave folding does not change their contour. Version-one scores
+and saved WAVs retain their original behavior. Generate a new jingle to hear
+the new interpretation.
+
+These structural checks do not prove that a jingle is catchy or usable.
+Listen to the sample and the isolated melody; human quality and rights review
+remain pending until performed.
+
 ## Render with paid Speech
 
 Use an existing paid Azure Speech S0 resource only after spending is approved.

@@ -41,6 +41,7 @@ export const CompositionResult = z.strictObject({
   seed: Seed,
   duration_seconds: RenderDuration.default(30), style: z.string().default("retro-synth"),
   tempo_bpm: ScoreTempo.optional(),
+  score_schema_version: z.union([z.literal(1), z.literal(2)]).optional(),
   midi: Artifact, backing_tracks: z.array(Artifact), artifacts: z.record(z.string(), Artifact),
   chords: z.array(Chord), syllable_timing: z.array(SyllableNote), similarity: SimilarityReport,
   components: z.array(Component), ai_generated: z.boolean().default(true),
@@ -48,7 +49,7 @@ export const CompositionResult = z.strictObject({
 export type CompositionResult = z.infer<typeof CompositionResult>;
 type Melodies = Record<string, number[]>;
 type CreateArtifactDirectory = (job_id: string) => string;
-type ScoreRenderMetadata = { provider: ScoreProviderProvenanceType; score_sha256: string };
+type ScoreRenderMetadata = { provider: ScoreProviderProvenanceType; score_sha256: string; score_schema_version: 1 | 2 };
 const ScoreRenderRequest = z.strictObject({
   schema_version: z.literal(1).default(1),
   logical_job_id: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/),
@@ -169,7 +170,7 @@ export class MelodyService {
       ai_generated: true, seed, generator_version, duration_seconds: request.duration_seconds,
       ...(tempo_bpm === undefined ? {} : { tempo_bpm }),
       ...(score_metadata ? {
-        score_schema_version: 1,
+        score_schema_version: score_metadata.score_schema_version,
         score_sha256: score_metadata.score_sha256,
         provider: score_metadata.provider,
       } : {}),
@@ -190,6 +191,7 @@ export class MelodyService {
       job_id, logical_job_id: request.logical_job_id, product_path: request.product_path, seed,
       duration_seconds: request.duration_seconds,
       ...(tempo_bpm === undefined ? {} : { tempo_bpm }),
+      ...(score_metadata ? { score_schema_version: score_metadata.score_schema_version } : {}),
       midi: artifacts["score.mid"], backing_tracks: [artifacts["backing.wav"]], artifacts,
       chords: arrangement.chords, syllable_timing: arrangement.timing, similarity, components: all_components,
       queue_backend: this.database_url === null ? "sqlite-local" : "postgresql",
@@ -295,11 +297,12 @@ export class MelodyService {
           melodies,
           arrangement.similarity,
           components,
-          "earwyrm-score-v1",
+          `earwyrm-score-v${request.score.schema_version}`,
           request.score.tempo_bpm,
           {
             provider: request.provider,
             score_sha256: createHash("sha256").update(canonical_json(request.score)).digest("hex"),
+            score_schema_version: request.score.schema_version,
           },
         );
       });

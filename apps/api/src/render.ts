@@ -217,7 +217,8 @@ export async function render_brief(
   }
   const report = committed?.result.similarity ?? (archive ? await archive.record_local_output(attempt_id, melodies) : screen(melodies));
   save_json(join(directory, 'composition.json'), {
-    seed, generator_version: tempo_bpm === undefined ? 'earwyrm-phrase-v2' : 'earwyrm-score-v1',
+    seed, generator_version: tempo_bpm === undefined ? 'earwyrm-phrase-v2' : `earwyrm-score-v${committed?.result.score_schema_version ?? 1}`,
+    ...(committed?.result.score_schema_version === undefined ? {} : { score_schema_version: committed.result.score_schema_version }),
     ...(tempo_bpm === undefined ? {} : { tempo_bpm }), form, similarity: report, instrumentation,
     timing_granularity: provider ? (committed ? 'committed-syllable' : 'word') : null,
   });
