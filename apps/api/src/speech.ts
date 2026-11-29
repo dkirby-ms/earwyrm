@@ -1,6 +1,6 @@
 import * as sdk from "microsoft-cognitiveservices-speech-sdk";
 import { ManagedIdentityCredential } from "@azure/identity";
-import { DURATION, SAMPLE_RATE, musical_form, musical_plan, tone, validate_render_duration, vocal_pitch, type Audio, type MusicalForm, type Note, type Seed } from "./dsp.js";
+import { DURATION, SAMPLE_RATE, musical_form, musical_plan, vocal_carrier, validate_render_duration, vocal_pitch, type Audio, type MusicalForm, type Note, type Seed } from "./dsp.js";
 import { SyllableNote } from "./melody.js";
 
 export const VOICE = "en-US-JennyNeural";
@@ -109,16 +109,48 @@ export function decode_pcm(buffer: Buffer): Audio {
 
 const letters = (text: string): string => text.toLowerCase().replace(/[^a-z0-9]/g, "");
 
+/** Fit speech with waveform-similarity overlap-add, without resampling its pitch or formants. */
 function fit_interval(audio: Audio, offset: number, duration: number, target_duration: number): Audio {
   const source = audio.subarray(Math.round(offset * SAMPLE_RATE), Math.round((offset + duration) * SAMPLE_RATE));
   if (source.length < 2) throw new RangeError("Source vocal interval is too short");
   const count = Math.round(target_duration * SAMPLE_RATE), fitted = new Float64Array(count);
-  for (let i = 0; i < count; i++) {
-    const position = i * (source.length - 1) / (count - 1), left = Math.floor(position), fraction = position - left;
-    fitted[i] = source[left] * (1 - fraction) + source[Math.min(left + 1, source.length - 1)] * fraction;
+  if (count < 2) throw new RangeError("Target vocal interval is too short");
+  if (source.length === count) fitted.set(source);
+  else {
+    const window = Math.min(Math.round(0.02 * SAMPLE_RATE), source.length, count);
+    const hop = Math.max(1, Math.floor(window / 2));
+    const search = Math.min(hop, Math.round(0.005 * SAMPLE_RATE));
+    const weights = new Float64Array(count);
+    let previous_source = 0, previous_target = 0;
+    for (let target = 0;; target = Math.min(target + hop, count - window)) {
+      const expected = count === window ? 0 : Math.round(target * (source.length - window) / (count - window));
+      let selected = expected;
+      // Anchor both ends so stretching never drops the beginning or ending consonant.
+      if (target > 0 && target < count - window) {
+        const overlap = window - (target - previous_target);
+        let best = -Infinity;
+        for (let candidate = Math.max(0, expected - search); candidate <= Math.min(source.length - window, expected + search); candidate++) {
+          let cross = 0, left_square = 0, right_square = 0;
+          for (let i = 0; i < overlap; i += 4) {
+            const left = source[previous_source + target - previous_target + i], right = source[candidate + i];
+            cross += left * right; left_square += left * left; right_square += right * right;
+          }
+          const correlation = cross / Math.sqrt(Math.max(1e-24, left_square * right_square));
+          if (correlation > best) { best = correlation; selected = candidate; }
+        }
+      }
+      for (let i = 0; i < window; i++) {
+        const weight = 0.5 - 0.5 * Math.cos(2 * Math.PI * (i + 0.5) / window);
+        fitted[target + i] += source[selected + i] * weight;
+        weights[target + i] += weight;
+      }
+      previous_source = selected; previous_target = target;
+      if (target === count - window) break;
+    }
+    for (let i = 0; i < count; i++) fitted[i] /= weights[i];
   }
   const fade = Math.min(Math.round(0.005 * SAMPLE_RATE), Math.floor(count / 2));
-  for (let i = 0; i < fade; i++) { const weight = i / (fade - 1); fitted[i] *= weight; fitted[count - i - 1] *= weight; }
+  for (let i = 0; i < fade; i++) { const weight = fade > 1 ? i / (fade - 1) : 0; fitted[i] *= weight; fitted[count - i - 1] *= weight; }
   return fitted;
 }
 
@@ -146,7 +178,7 @@ function align_committed(
       const source_duration = word.duration * label.length / expected.length;
       const start = Math.round(event.start_seconds * SAMPLE_RATE);
       modulator.set(fit_interval(utterance.audio, offset, source_duration, event.duration_seconds), start);
-      carrier.set(tone(event.midi_note, event.duration_seconds), start);
+      carrier.set(vocal_carrier(event.midi_note, event.duration_seconds), start);
       notes.push({ start: event.start_seconds, duration: event.duration_seconds, pitch: event.midi_note, instrument: 'vocal', gain: 0.25 });
       alignment.push({
         word: word.text, source_offset_seconds: offset, source_duration_seconds: source_duration,
@@ -181,7 +213,7 @@ export function validate_utterance(utterance: Utterance, text: string): void {
 
 /** Fit complete words to quarter-second notes, optionally separating verse and hook.
  * @remarks Without a form, retains the legacy seconds 3-25 window and 30-second buffers.
- * @returns Owned speech modulator, harmonic carrier, notes and source-to-target mapping.
+ * @returns Pitch-preserving speech, octave-folded carrier, original score notes and source-to-target mapping.
  */
 export function align(utterance: Utterance, text: string, root: number, {
   melody_seed = null, form, timing, tempo_bpm,
@@ -240,7 +272,7 @@ export function align(utterance: Utterance, text: string, root: number, {
       vocal_pitch(seed, phrase_index, start, form?.duration_seconds)) + transpose;
     if (!Number.isInteger(pitch) || pitch < 0 || pitch > 127) throw new RangeError("Aligned MIDI pitch is out of range");
     const destination = Math.round(start * SAMPLE_RATE);
-    modulator.set(fitted, destination); carrier.set(tone(pitch, duration), destination);
+    modulator.set(fitted, destination); carrier.set(vocal_carrier(pitch, duration), destination);
     notes.push({ start, duration, pitch, instrument: "vocal", gain: 0.25 });
     alignment.push({ word: word.text, source_offset_seconds: word.offset, source_duration_seconds: word.duration, text_offset: word.text_offset, target_offset_seconds: start, target_duration_seconds: duration, midi_note: pitch });
   });

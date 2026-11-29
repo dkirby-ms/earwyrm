@@ -136,6 +136,17 @@ export function tone(pitch: number, duration: number, { bright = true }: { brigh
   return output;
 }
 
+/**
+ * Render a speech carrier in MIDI 48-67, preserving the score's pitch class.
+ * Guide/MIDI notes retain their original octave; only the audible carrier is folded.
+ */
+export function vocal_carrier(pitch: number, duration: number): Audio {
+  if (!Number.isInteger(pitch) || pitch < 0 || pitch > 127) throw new RangeError("Invalid vocal carrier MIDI pitch");
+  while (pitch > 67) pitch -= 12;
+  while (pitch < 48) pitch += 12;
+  return tone(pitch, duration);
+}
+
 function fade_edges(audio: Audio, count: number): void {
   for (let i = 0; i < count; i++) {
     const weight = count > 1 ? i / (count - 1) : 0;
@@ -329,7 +340,7 @@ export function mix(bed: Audio, vocal: Audio, tempo_bpm?: number): Audio {
   return normalize(bed.map((value, i) => value * (0.55 - 0.35 * Math.max(0, Math.min(1, envelope[i] * 12))) + normalized[i] * 0.7), tempo_bpm);
 }
 
-/** Transfer 18 logarithmic speech-band envelopes plus unvoiced consonants. */
+/** Transfer 18 speech-band envelopes, balancing wet energy with intelligible dry speech and consonants. */
 export function vocode(modulator: Audio, carrier: Audio): Audio {
   if (modulator.length !== carrier.length) throw new RangeError("Vocoder inputs must have equal lengths");
   peak(modulator); peak(carrier);
@@ -344,8 +355,16 @@ export function vocode(modulator: Audio, carrier: Audio): Audio {
     const rms = Math.sqrt(square / Math.max(1, sound.length));
     if (rms > 1e-8) for (let i = 0; i < output.length; i++) output[i] += envelope[i] * sound[i] / rms;
   }
+  let speech_square = 0, wet_square = 0;
+  for (let i = 0; i < output.length; i++) {
+    speech_square += modulator[i] * modulator[i];
+    wet_square += output[i] * output[i];
+  }
+  const wet_gain = wet_square > 1e-16 ? Math.sqrt(speech_square / wet_square) : 0;
   const consonants = filter(modulator, 3000, true);
-  for (let i = 0; i < output.length; i++) output[i] += 0.3 * consonants[i];
+  for (let i = 0; i < output.length; i++) {
+    output[i] = 0.75 * output[i] * wet_gain + 0.25 * modulator[i] + 0.15 * consonants[i];
+  }
   return output;
 }
 

@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
-import { FRAMES, SAMPLE_RATE, Seed, compose, instrument_palette, jingle_duration, mix, musical_form, musical_plan, normalize, parse_seed, seeded_random, synthesize, tone, vocode, write_midi, write_wav } from "../src/dsp.js";
+import { FRAMES, SAMPLE_RATE, Seed, compose, instrument_palette, jingle_duration, mix, musical_form, musical_plan, normalize, parse_seed, seeded_random, synthesize, tone, vocal_carrier, vocode, write_midi, write_wav } from "../src/dsp.js";
 import { render_backing } from "../src/backing.js";
 import { CompositionRequest, PreviewCompositionRequest, arrange, arrange_preview, preview_duration } from "../src/melody.js";
 import { KNOWN_TUNES, SimilarityError, screen, select_screened, similarity } from "../src/similarity.js";
@@ -541,6 +541,62 @@ describe("DSP artifacts", () => {
 });
 
 describe("speech and 18-band vocoder", () => {
+  it.each([0.125, 0.75])("preserves speech pitch and formants when fitting a 0.5-second syllable to %s seconds", duration => {
+    const source = Float64Array.from({ length: SAMPLE_RATE / 2 }, (_, i) =>
+      0.2 * Math.sin(2 * Math.PI * 200 * i / SAMPLE_RATE) + 0.1 * Math.sin(2 * Math.PI * 1200 * i / SAMPLE_RATE));
+    const utterance: Utterance = {
+      audio: source, result_id: "TEST-ONLY-NOT-AZURE",
+      words: [{ text: "Cedar", offset: 0, duration: 0.5, text_offset: 0 }],
+    };
+    const [modulator, carrier, notes, mapping] = align(utterance, "Cedar", 48, {
+      timing: [{ line_index: 0, syllable_index: 0, syllable: "Cedar", start_seconds: 3, duration_seconds: duration, midi_note: 91 }],
+    });
+    const fitted = modulator.subarray(3 * SAMPLE_RATE, Math.round((3 + duration) * SAMPLE_RATE));
+    const amplitude = (frequency: number) => {
+      let real = 0, imaginary = 0;
+      for (let i = 0; i < fitted.length; i++) {
+        const phase = 2 * Math.PI * frequency * i / SAMPLE_RATE;
+        real += fitted[i] * Math.cos(phase); imaginary += fitted[i] * Math.sin(phase);
+      }
+      return 2 * Math.hypot(real, imaginary) / fitted.length;
+    };
+    expect(amplitude(200)).toBeGreaterThan(0.15);
+    expect(amplitude(1200)).toBeGreaterThan(0.07);
+    expect(amplitude(200 * 0.5 / duration)).toBeLessThan(0.03);
+    expect(modulator.every(Number.isFinite)).toBe(true);
+    expect(carrier.subarray(3 * SAMPLE_RATE, Math.round((3 + duration) * SAMPLE_RATE))).toEqual(vocal_carrier(91, duration));
+    expect(notes[0].pitch).toBe(91);
+    expect(mapping[0].midi_note).toBe(91);
+    expect(mapping[0].target_duration_seconds).toBe(duration);
+  });
+  it("preserves speech frequency when fitting whole words without committed timing", () => {
+    const utterance: Utterance = {
+      audio: Float64Array.from({ length: 0.4 * SAMPLE_RATE }, (_, i) => 0.2 * Math.sin(2 * Math.PI * 200 * i / SAMPLE_RATE)),
+      result_id: "TEST-ONLY-NOT-AZURE", words: [{ text: "Cedar", offset: 0, duration: 0.4, text_offset: 0 }],
+    };
+    const [modulator, , , mapping] = align(utterance, "Cedar", 48);
+    const fitted = modulator.subarray(3 * SAMPLE_RATE, 3.5 * SAMPLE_RATE);
+    let crossings = 0;
+    for (let i = 1; i < fitted.length; i++) if (fitted[i - 1] <= 0 && fitted[i] > 0) crossings++;
+    expect(crossings / 0.5).toBeGreaterThanOrEqual(196);
+    expect(crossings / 0.5).toBeLessThanOrEqual(204);
+    expect(mapping[0].target_duration_seconds).toBe(0.5);
+  });
+  it.each([[91, 67], [72, 60], [60, 60], [36, 48]])("folds carrier MIDI %i to %i without changing pitch class", (score, audible) => {
+    expect(vocal_carrier(score, 0.125)).toEqual(tone(audible, 0.125));
+  });
+  it("retains low-frequency speech detail and balances vocoding independently of carrier gain", () => {
+    const speech = Float64Array.from({ length: SAMPLE_RATE }, (_, i) => 0.2 * Math.sin(2 * Math.PI * 200 * i / SAMPLE_RATE));
+    const carrier = vocal_carrier(60, 1);
+    const vocal = vocode(speech, carrier), louder = vocode(speech, carrier.map(value => value * 10));
+    const rms = (audio: Float64Array) => Math.sqrt(audio.reduce((sum, sample) => sum + sample * sample, 0) / audio.length);
+    expect(rms(vocal)).toBeGreaterThan(rms(speech) * 0.5);
+    expect(rms(vocal)).toBeLessThan(rms(speech) * 1.1);
+    expect(rms(louder)).toBeCloseTo(rms(vocal), 8);
+    let projection = 0;
+    for (let i = 0; i < vocal.length; i++) projection += vocal[i] * Math.sin(2 * Math.PI * 200 * i / SAMPLE_RATE);
+    expect(2 * projection / vocal.length).toBeGreaterThan(0.04);
+  });
   it("preserves complete words in separate verse/hook windows with breathing room", () => {
     const text = "Cedar Loop brings bright sound today. Call Cedar Loop to book today.";
     const tokens = [...text.matchAll(/[A-Za-z]+/g)];

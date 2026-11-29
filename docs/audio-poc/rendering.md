@@ -55,6 +55,15 @@ tagline over the instrumental bed. Instrumental-only runs do not test vocal
 quality. If a paid run times out or is interrupted, reconcile usage before
 retrying.
 
+Vocal timing uses waveform-similarity overlap-add rather than playback-speed
+changes, preserving speech pitch and formants when fitting words or syllables.
+The vocoder carrier folds score notes by octaves into MIDI 48-67 (C3-G4);
+guide notes and MIDI retain the original score octave and pitch class.
+The mix retains dry speech and consonants alongside energy-balanced vocoding.
+This remains a synthetic effect, not natural singing; extreme timing changes
+and syllable cuts still need listening review. Regenerate audio to hear changes;
+existing saved WAVs are unchanged.
+
 ## Evaluate output
 
 Listen before checking the [expected brand and CTA](expected-brand-cta.json).
