@@ -43,6 +43,15 @@ export async function bootstrap(options: {
   }
   const call = options.azure ?? azure;
   const subscription = await verify_deployment_identity(environ, call);
+  const token = z.object({ accessToken: z.string().min(1) }).parse(await call(
+    subscription, 'account', 'get-access-token', '--resource', 'https://management.azure.com/',
+  )).accessToken;
+  const token_parts = token.split('.');
+  if (token_parts.length !== 3) throw new DeploymentGateError('Azure access token does not contain a valid service principal identity');
+  const claims = z.object({ oid: z.uuid() }).parse(JSON.parse(Buffer.from(token_parts[1], 'base64url').toString('utf8')));
+  if (claims.oid.toLowerCase() !== required('AZURE_PRINCIPAL_ID').toLowerCase()) {
+    throw new DeploymentGateError('AZURE_PRINCIPAL_ID does not match the authenticated Azure service principal object ID');
+  }
   const group = required('AZURE_KEY_VAULT_RESOURCE_GROUP');
   const vault = required('AZURE_KEY_VAULT_NAME');
   const secret = required('AZURE_POSTGRESQL_PASSWORD_SECRET_NAME');

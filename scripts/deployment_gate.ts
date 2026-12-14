@@ -26,7 +26,7 @@ export class DeploymentGateError extends Error {
 }
 
 const AZURE_OPERATIONS = new Set([
-  'account show', 'keyvault show', 'keyvault secret show', 'group exists',
+  'account show', 'account get-access-token', 'keyvault show', 'keyvault secret show', 'group exists',
   'containerapp list', 'containerapp show', 'containerapp revision list', 'containerapp replica list',
   'postgres flexible-server list', 'postgres flexible-server show', 'rest',
   'group create', 'keyvault list', 'keyvault create', 'keyvault secret set', 'role assignment create',

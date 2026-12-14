@@ -18,6 +18,7 @@ function fixture() {
   };
   const vault_id = `/subscriptions/${environ.AZURE_SUBSCRIPTION_ID}/resourceGroups/rg-credentials/providers/Microsoft.KeyVault/vaults/earwyrm-test-vault`;
   const secret_id = `https://earwyrm-test-vault.vault.azure.net/secrets/postgres-password/${'a'.repeat(32)}`;
+  const access_token = `e30.${Buffer.from(JSON.stringify({ oid: environ.AZURE_PRINCIPAL_ID })).toString('base64url')}.signature`;
   const state = { group: false, vault: false, secret: false, password: '', path: '', mode: 0 };
   const calls: string[][] = [];
   const azure: Azure = async (subscription, ...args) => {
@@ -28,6 +29,7 @@ function fixture() {
       id: subscription, tenantId: environ.AZURE_TENANT_ID,
       user: { type: 'servicePrincipal', name: environ.AZURE_CLIENT_ID },
     };
+    if (command === 'account get-access-token') return { accessToken: access_token };
     if (command === 'group exists') return state.group;
     if (command === 'group create') { state.group = true; return { id: vault_id.split('/providers/')[0] }; }
     if (command === 'keyvault list') {
@@ -116,6 +118,21 @@ describe('credential bootstrap without Azure access', () => {
     test.environ.AZURE_PRINCIPAL_ID = test.environ.AZURE_CLIENT_ID.toUpperCase();
     await expect(bootstrap(test)).rejects.toThrow('AZURE_PRINCIPAL_ID must be the service principal object ID');
     expect(test.calls).toEqual([]);
+  });
+
+  it('rejects a configured principal ID that does not match the authenticated Azure identity', async () => {
+    const test = fixture();
+    const azure: Azure = async (subscription, ...args) => {
+      if (args.slice(0, 2).join(' ') === 'account get-access-token') {
+        const claims = Buffer.from(JSON.stringify({ oid: '55555555-5555-4555-8555-555555555555' })).toString('base64url');
+        return { accessToken: `e30.${claims}.signature` };
+      }
+      return test.azure(subscription, ...args);
+    };
+    await expect(bootstrap({ ...test, azure })).rejects.toThrow(
+      'AZURE_PRINCIPAL_ID does not match the authenticated Azure service principal object ID',
+    );
+    expect(test.calls.some((args) => args.slice(0, 3).join(' ') === 'role assignment create')).toBe(false);
   });
 
   it('does not reconfigure a pre-existing vault with incompatible security settings', async () => {

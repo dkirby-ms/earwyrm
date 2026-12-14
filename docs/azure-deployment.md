@@ -195,7 +195,9 @@ Set these non-secret GitHub environment variables:
 
 An Azure owner can retrieve the service principal object ID with
 `az ad sp show --id "$AZURE_CLIENT_ID" --query id --output tsv`. Set
-`AZURE_PRINCIPAL_ID` to that value, not the client ID.
+`AZURE_PRINCIPAL_ID` to that value, not the client ID. Credential bootstrap
+also verifies this value against the authenticated Azure token before creating
+role assignments, and stops immediately if they do not match.
 
 Keep the GitHub environment `earwyrm-web` and its `AZURE_ENV_NAME` value
 `earwyrm-central` when deploying the existing PoC. The latter targets
