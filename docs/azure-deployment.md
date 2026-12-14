@@ -224,9 +224,10 @@ missing. New vaults use Standard SKU, Azure RBAC, template-deployment access,
 90-day soft-delete retention and purge protection. Purge protection cannot be
 disabled afterward. Existing vaults are not reconfigured; they must already
 enable RBAC and template deployment, and the private runner must have network
-and DNS access to the vault data plane. If bootstrapping a newly created vault
-with public network access disabled, first provide a private endpoint reachable
-from the runner; the workflow does not create that initial endpoint.
+and DNS access to the vault data plane. The workflow does not create the
+initial Key Vault private endpoint. For a new vault that must keep public
+network access disabled, provision the vault and a private endpoint reachable
+from the runner before dispatching the credentials action.
 
 Provisioning adds a Key Vault private endpoint and links its private DNS zone
 to the application VNet. This lets the Container App resolve and access a
