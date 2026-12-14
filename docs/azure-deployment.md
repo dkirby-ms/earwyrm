@@ -193,6 +193,10 @@ Set these non-secret GitHub environment variables:
 | `AZURE_POSTGRESQL_ADMIN_LOGIN` | PostgreSQL administrator login |
 | All six `ENTRA_*` settings above | Verbatim existing External ID values |
 
+An Azure owner can retrieve the service principal object ID with
+`az ad sp show --id "$AZURE_CLIENT_ID" --query id --output tsv`. Set
+`AZURE_PRINCIPAL_ID` to that value, not the client ID.
+
 Keep the GitHub environment `earwyrm-web` and its `AZURE_ENV_NAME` value
 `earwyrm-central` when deploying the existing PoC. The latter targets
 `rg-earwyrm-central`; changing it would select a different deployment.
