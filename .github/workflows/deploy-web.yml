@@ -30,7 +30,7 @@ jobs:
   deploy:
     needs: prepare
     if: inputs.maintenance_approved
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, linux, x64, earwyrm-private]
     permissions:
       contents: read
       id-token: write

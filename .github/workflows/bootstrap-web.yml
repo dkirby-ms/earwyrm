@@ -62,7 +62,7 @@ jobs:
       (inputs.action == 'initialize-database' &&
        inputs.database_initialization_approved && inputs.data_reset_approved &&
        inputs.maintenance_approved && inputs.other_writers_stopped)
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, linux, x64, earwyrm-private]
     permissions:
       contents: read
       id-token: write

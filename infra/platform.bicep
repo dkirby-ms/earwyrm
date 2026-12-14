@@ -102,6 +102,12 @@ resource postgresDns 'Microsoft.Network/privateDnsZones@2024-06-01' = {
   tags: tags
 }
 
+resource vaultDns 'Microsoft.Network/privateDnsZones@2024-06-01' = {
+  name: 'privatelink.vaultcore.azure.net'
+  location: 'global'
+  tags: tags
+}
+
 resource postgresDnsLink 'Microsoft.Network/privateDnsZones/virtualNetworkLinks@2024-06-01' = {
   parent: postgresDns
   name: 'postgres-${suffix}'
@@ -113,9 +119,51 @@ resource postgresDnsLink 'Microsoft.Network/privateDnsZones/virtualNetworkLinks@
   }
 }
 
+resource vaultDnsLink 'Microsoft.Network/privateDnsZones/virtualNetworkLinks@2024-06-01' = {
+  parent: vaultDns
+  name: 'vault-${suffix}'
+  location: 'global'
+  tags: tags
+  properties: {
+    registrationEnabled: false
+    virtualNetwork: { id: virtualNetwork.id }
+  }
+}
+
 resource credentialVault 'Microsoft.KeyVault/vaults@2026-05-15' existing = {
   scope: resourceGroup(keyVaultResourceGroupName)
   name: keyVaultName
+}
+
+resource vaultPrivateEndpoint 'Microsoft.Network/privateEndpoints@2026-03-01' = {
+  name: 'pe-vault-${suffix}'
+  location: location
+  tags: tags
+  properties: {
+    subnet: { id: privateEndpointsSubnet.id }
+    privateLinkServiceConnections: [
+      {
+        name: 'vault-${suffix}'
+        properties: {
+          privateLinkServiceId: credentialVault.id
+          groupIds: ['vault']
+        }
+      }
+    ]
+  }
+}
+
+resource vaultPrivateDnsZoneGroup 'Microsoft.Network/privateEndpoints/privateDnsZoneGroups@2026-03-01' = {
+  parent: vaultPrivateEndpoint
+  name: 'vault'
+  properties: {
+    privateDnsZoneConfigs: [
+      {
+        name: 'vault'
+        properties: { privateDnsZoneId: vaultDns.id }
+      }
+    ]
+  }
 }
 
 resource registry 'Microsoft.ContainerRegistry/registries@2025-11-01' = {

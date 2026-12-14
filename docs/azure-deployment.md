@@ -112,12 +112,21 @@ not its private IP or a substituted TLS hostname.
 Database initialization, imports, owner administration, backups and recovery
 must run from an approved host in this VNet, a peered VNet, or a VPN-connected
 network with private DNS resolution. A standard GitHub-hosted runner and a
-normal internet-connected laptop cannot connect directly. Provisioning and the
-workflow's network checks use Azure management APIs, so they do not require
-database network access. The deployment workflow does not provision an
-administration VM, VPN or self-hosted runner. For a fresh store, the bootstrap
-workflow can run initialization inside a temporary Container Apps Job in the
-existing private environment, without giving the GitHub runner database access.
+normal internet-connected laptop cannot connect directly. For a fresh store,
+the bootstrap workflow runs initialization inside a temporary Container Apps
+Job in the private environment, without giving the GitHub runner database
+access.
+
+The bootstrap and deployment workflows also access the Key Vault data plane.
+They run those jobs on a self-hosted Linux runner labeled
+`earwyrm-private`; register an ephemeral, hardened runner in a VNet that can
+reach the vault's private endpoint and resolve its private DNS name. A peered
+VNet or VPN-connected runner network is also suitable. Keep credential-free
+artifact preparation on GitHub-hosted runners. The private runner needs
+outbound HTTPS access to GitHub Actions, Microsoft Entra ID, and Azure
+management endpoints, but the Key Vault itself does not need public network
+access. Do not allowlist GitHub-hosted runner IP ranges or enable the vault's
+public endpoint as a workaround.
 
 See [ACA VNet requirements](https://learn.microsoft.com/azure/container-apps/custom-virtual-networks)
 and [PostgreSQL Private Link](https://learn.microsoft.com/azure/postgresql/network/concepts-networking-private-link).
@@ -213,10 +222,15 @@ The credentials action does not create an identity, app, PostgreSQL server or ne
 The workflow creates the configured vault resource group and vault only when
 missing. New vaults use Standard SKU, Azure RBAC, template-deployment access,
 90-day soft-delete retention and purge protection. Purge protection cannot be
-disabled afterward. Vault access remains on the public, RBAC-protected endpoint
-so GitHub-hosted runners can bootstrap credentials. Existing vaults are not
-reconfigured; they must already enable RBAC and template deployment and permit
-the runner's network access.
+disabled afterward. Existing vaults are not reconfigured; they must already
+enable RBAC and template deployment, and the private runner must have network
+and DNS access to the vault data plane. If bootstrapping a newly created vault
+with public network access disabled, first provide a private endpoint reachable
+from the runner; the workflow does not create that initial endpoint.
+
+Provisioning adds a Key Vault private endpoint and links its private DNS zone
+to the application VNet. This lets the Container App resolve and access a
+private vault at runtime; it does not grant GitHub-hosted runners access.
 
 Bootstrap generates a cryptographically random PostgreSQL password only when
 the selected secret is absent. It passes the password through a private
