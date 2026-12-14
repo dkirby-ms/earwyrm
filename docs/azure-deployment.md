@@ -228,6 +228,14 @@ Do not run external credential creation or rotation concurrently with bootstrap.
 
 The deployment principal needs resource-group/vault creation and role-assignment
 creation/deletion permissions in the selected subscription and vault scope.
+In particular, an Azure owner must grant it `Microsoft.Authorization/roleAssignments/write`
+and `Microsoft.Authorization/roleAssignments/delete` at the vault scope (or an
+ancestor), with any role-assignment conditions allowing both `Key Vault Secrets
+Officer` and `Key Vault Secrets User`. Contributor alone does not grant these
+permissions. For example, an owner can grant `Role Based Access Control
+Administrator` at the vault scope after approval; use the resource-group scope
+instead if bootstrap must first create the vault. Allow time for the grant to
+propagate before retrying.
 Bootstrap temporarily grants that principal `Key Vault Secrets Officer` at the
 vault scope, then removes only its run-specific assignment in a `finally` block.
 It leaves `Key Vault Secrets User` scoped to the selected secret for subsequent
@@ -236,7 +244,9 @@ runner loss can interrupt cleanup; an Azure owner must inspect and remove any
 leftover bootstrap writer assignment before retrying. The workflow logs the
 run-specific assignment's generated UUID, not credentials, so the owner can
 identify it without removing unrelated grants. Cleanup failures fail the
-workflow explicitly.
+workflow explicitly. If assignment creation returns `AuthorizationFailed` and
+cleanup also fails, the owner must still inspect that UUID before retrying:
+the failed cleanup does not establish whether an assignment exists.
 
 RBAC propagation is retried for up to about five minutes per access check.
 Authorization and firewall failures are not treated as an absent secret.

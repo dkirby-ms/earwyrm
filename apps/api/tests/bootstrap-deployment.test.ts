@@ -234,4 +234,20 @@ describe('credential bootstrap without Azure access', () => {
     expect(JSON.stringify(log.mock.calls)).toContain('Test cleanup denied');
     expect(JSON.stringify(log.mock.calls)).toContain('an owner must inspect bootstrap role assignments');
   });
+
+  it('explains denied role assignment permissions without skipping cleanup', async () => {
+    const test = fixture();
+    const azure: Azure = async (subscription, ...args) => {
+      if (args.slice(0, 3).join(' ') === 'role assignment create') {
+        throw new DeploymentGateError('Test authorization denied', 'AuthorizationFailed');
+      }
+      return test.azure(subscription, ...args);
+    };
+    await expect(bootstrap({ ...test, azure })).rejects.toMatchObject({
+      azureCode: 'AuthorizationFailed',
+      message: expect.stringContaining('role assignment write and delete permissions at the vault scope'),
+    });
+    expect(test.calls.at(-1)?.slice(0, 3)).toEqual(['rest', '--method', 'delete']);
+    expect(test.state.secret).toBe(false);
+  });
 });

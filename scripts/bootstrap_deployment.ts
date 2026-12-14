@@ -81,6 +81,9 @@ export async function bootstrap(options: {
         '--assignee-object-id', principal, '--assignee-principal-type', 'ServicePrincipal',
         '--role', role, '--scope', scope, ...(name ? ['--name', name] : []), '--query', 'id');
     } catch (error) {
+      if (error instanceof DeploymentGateError && error.azureCode === 'AuthorizationFailed') {
+        throw new DeploymentGateError('Azure denied Key Vault role assignment creation; an Azure owner must grant the deployment principal role assignment write and delete permissions at the vault scope, including permission to assign Key Vault Secrets Officer and Key Vault Secrets User, then allow RBAC propagation before retrying', error.azureCode);
+      }
       if (!(error instanceof DeploymentGateError) || error.azureCode !== 'RoleAssignmentExists') throw error;
       console.error('INFO: Existing matching Key Vault role assignment retained');
     }
