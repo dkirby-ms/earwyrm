@@ -38,6 +38,9 @@ export async function bootstrap(options: {
   for (const [name, schema] of Object.entries(SETTINGS)) {
     if (!schema.safeParse(required(name)).success) throw new DeploymentGateError(`Invalid bootstrap setting: ${name}`);
   }
+  if (required('AZURE_PRINCIPAL_ID').toLowerCase() === required('AZURE_CLIENT_ID').toLowerCase()) {
+    throw new DeploymentGateError('AZURE_PRINCIPAL_ID must be the service principal object ID, not AZURE_CLIENT_ID');
+  }
   const call = options.azure ?? azure;
   const subscription = await verify_deployment_identity(environ, call);
   const group = required('AZURE_KEY_VAULT_RESOURCE_GROUP');
@@ -110,6 +113,7 @@ export async function bootstrap(options: {
   const assignment_name = randomUUID();
   const assignment_id = `${vault_id}/providers/Microsoft.Authorization/roleAssignments/${assignment_name}`;
   console.error(`INFO: Temporary bootstrap writer assignment name: ${assignment_name}`);
+  let bootstrap_failed = false;
   try {
     await assign(SECRETS_OFFICER, vault_id, assignment_name);
     if (await read_secret()) {
@@ -129,13 +133,17 @@ export async function bootstrap(options: {
       console.error('INFO: Initial PostgreSQL password secret created');
     }
     await assign(SECRETS_USER, secret_scope);
+  } catch (error) {
+    bootstrap_failed = true;
+    throw error;
   } finally {
     try {
       await call(subscription, 'rest', '--method', 'delete', '--url',
         `https://management.azure.com${assignment_id}?api-version=2022-04-01`);
     } catch (error) {
       console.error('ERROR: Temporary Key Vault writer cleanup could not be verified; an owner must inspect bootstrap role assignments before retrying');
-      throw error;
+      if (!bootstrap_failed) throw error;
+      console.error(`ERROR: Temporary Key Vault writer cleanup failed: ${deployment_error_detail(error)}`);
     }
   }
   if (!await read_secret()) throw new DeploymentGateError('Password secret is missing after bootstrap');

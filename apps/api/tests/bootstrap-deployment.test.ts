@@ -110,6 +110,14 @@ describe('credential bootstrap without Azure access', () => {
     expect(test.calls).toEqual([]);
   });
 
+  it('rejects a client ID used as the service principal object ID before invoking Azure', async () => {
+    const test = fixture();
+    test.environ.AZURE_CLIENT_ID = 'abcdefab-cdef-4abc-8def-abcdefabcdef';
+    test.environ.AZURE_PRINCIPAL_ID = test.environ.AZURE_CLIENT_ID.toUpperCase();
+    await expect(bootstrap(test)).rejects.toThrow('AZURE_PRINCIPAL_ID must be the service principal object ID');
+    expect(test.calls).toEqual([]);
+  });
+
   it('does not reconfigure a pre-existing vault with incompatible security settings', async () => {
     const test = fixture();
     Object.assign(test.state, { group: true, vault: true });
@@ -209,6 +217,21 @@ describe('credential bootstrap without Azure access', () => {
       return test.azure(subscription, ...args);
     };
     await expect(bootstrap({ ...test, azure })).rejects.toThrow('Test cleanup denied');
+    expect(JSON.stringify(log.mock.calls)).toContain('an owner must inspect bootstrap role assignments');
+  });
+
+  it('preserves the original error when temporary role creation and cleanup both fail', async () => {
+    const test = fixture();
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const azure: Azure = async (subscription, ...args) => {
+      if (args.slice(0, 3).join(' ') === 'role assignment create') {
+        throw new DeploymentGateError('Test role creation failed');
+      }
+      if (args[0] === 'rest') throw new DeploymentGateError('Test cleanup denied');
+      return test.azure(subscription, ...args);
+    };
+    await expect(bootstrap({ ...test, azure })).rejects.toThrow('Test role creation failed');
+    expect(JSON.stringify(log.mock.calls)).toContain('Test cleanup denied');
     expect(JSON.stringify(log.mock.calls)).toContain('an owner must inspect bootstrap role assignments');
   });
 });
